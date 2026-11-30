@@ -541,6 +541,16 @@ func runChain[T any](
 	// 一次都没跑起来 → 5（引擎不可用）；跑过但失败 → 1（失败）
 	code := errs.CodeEngineNotFound
 	hint := "install one of the listed engines, or declare your own in " + FileName
+	// v0.139：5 号（工具不可用）与 3 号（配置缺项）的差别要说清——bundle/transform
+	// 有内置默认（esbuild），typeCheck 没有。把"还能怎么换"直接写进 hint，
+	// 免得用户以为"没装 esbuild 就只能装 esbuild"。
+	switch kind {
+	case KindBundle, KindTransform:
+		hint += "; esbuild is the built-in default for `" + string(kind) +
+			"`, so you can also switch with `--engine` or engines." + string(kind)
+	case KindTypeCheck:
+		hint += "; if `tsc` is already on PATH, `--engine=typescript` uses it as-is"
+	}
 	if executed {
 		code = errs.CodeRefDrift
 		hint = "fix the reported problem; `--dry-run` prints the exact command ngm resolved"

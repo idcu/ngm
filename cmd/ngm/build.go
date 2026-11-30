@@ -249,7 +249,8 @@ func buildReceiptBase(ec *engineContext, sel adapter.Selection, opts adapter.Bun
 		return nil, "", errs.New(errs.CodeEngineNotFound,
 			"no usable bundle engine: "+strings.Join(sel.Chain(), ", "),
 			"install the engine tool, or point `command` in ngm.engines.json at an installed executable "+
-				"(run `ngm build --dry-run` to see the resolved command)")
+				"(run `ngm build --dry-run` to see the resolved command); esbuild is the built-in default "+
+				"for `bundle`/`transform`, so you can also switch engines with `--engine` or `engines.bundle`")
 	}
 
 	engineDigest, derr := engineDigestFor(ec.env.ProjectDir, *chosen)

@@ -125,10 +125,17 @@ func (ec *engineContext) selectionFor(kind adapter.EngineKind, engineFlag string
 		return adapter.Selection{Primary: name, Fallbacks: []string{}}, nil
 	}
 
+	hint := "pass --engine=<name>, or set engines." + string(kind) + " in ngm.json" +
+		availableHintFor(ec.catalog, kind)
+	// v0.139：typeCheck 与 bundle 的差别必须说清——bundle/transform 有内置默认
+	// （esbuild），typeCheck 没有，所以"什么都没配"时两边给出的是不同的码
+	// （typeCheck 是 3 = 配置缺项，bundle 是 5 = 工具不可用）。这里把下一步写具体。
+	if kind == adapter.KindTypeCheck {
+		hint += "; if `tsc` is already on PATH, `--engine=typescript` uses it as-is"
+	}
 	return adapter.Selection{}, errs.New(errs.CodeConfigInvalid,
 		fmt.Sprintf("no engine configured for `%s`", kind),
-		"pass --engine=<name>, or set engines."+string(kind)+" in ngm.json"+
-			availableHintFor(ec.catalog, kind))
+		hint)
 }
 
 // engineRunTarget 返回引擎对应的权限目标（`run:<exe>`）；没有外部进程时返回空串。
