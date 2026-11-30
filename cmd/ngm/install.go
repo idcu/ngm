@@ -61,7 +61,8 @@ EXIT CODES:
   2  integrity: a postinstall hook failed or timed out, or the vendored bytes did not verify
   3  configuration, policy or lock error (a definition that does not parse,
      --frozen-lockfile with a missing or out-of-sync lock, a policy that rejects the graph)
-  4  Git or network failure (including --offline with a missing local mirror)
+  4  Git or network failure (including --offline with a missing local mirror);
+     another ngm install held this project's lock past the wait limit
   5  a dependency declares a postinstall hook and Deno is missing or unusable
 `
 
@@ -98,6 +99,15 @@ func runInstall(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if envCode != 0 {
 		return envCode
 	}
+	// 项目级互斥：install 会改 ngm.lock / ngm.mappings.json / ngm.vendor，两个进程
+	// 交错执行时 cleanupStaleVendor 会按自己读到的旧 lock 删掉对方刚落地的目录，
+	// 结局是"两个都报成功、磁盘上是两份安装的混合体"（见 internal/core/proclock）。
+	// 锁在**读任何状态之前**取得，否则读到的 lock 可能在落地期间被另一个进程换掉。
+	plock, lerr := acquireProjectLock(env, stderr)
+	if lerr != nil {
+		return runErr(ctx, stdout, stderr, lerr)
+	}
+	defer func() { _ = plock.Release() }()
 	pf, err := env.ReadManifest()
 	if err != nil {
 		return runErr(ctx, stdout, stderr, err)

@@ -58,7 +58,8 @@ EXIT CODES:
      a tampered archiveDigest and a tampered vendored file each exited 0.)
   3  configuration, policy or lock error (nothing selected, a definition that does not
      parse, or a policy that rejects the graph)
-  4  Git or network failure (including --offline with a cold mirror)
+  4  Git or network failure (including --offline with a cold mirror);
+     another ngm install held this project's lock past the wait limit
   5  a dependency declares a postinstall hook and Deno is missing or unusable
 `
 
@@ -108,6 +109,13 @@ func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	if envCode != 0 {
 		return envCode
 	}
+	// 与 install 共用同一把项目锁（同一个函数、同一条路径）：两个命令都会写
+	// ngm.lock / ngm.mappings.json / ngm.vendor，各用各的锁等于没锁。
+	plock, plerr := acquireProjectLock(env, stderr)
+	if plerr != nil {
+		return runErr(ctx, stdout, stderr, plerr)
+	}
+	defer func() { _ = plock.Release() }()
 	pf, err := env.ReadManifest()
 	if err != nil {
 		return runErr(ctx, stdout, stderr, err)
