@@ -60,6 +60,13 @@ func (l Layout) GlobalConfigPath() string { return filepath.Join(l.Home, "config
 // GlobalVendorRoot 返回 mode=global 时的共享 vendor 目录。
 func (l Layout) GlobalVendorRoot() string { return filepath.Join(l.Home, "global-vendor") }
 
+// LockRoot 返回项目级互斥锁目录（`<home>/locks`）。
+//
+// 锁**刻意不放在项目里**：项目树是用户会提交、会审阅、会 `git status` 的地方，
+// 多为一个转瞬即逝的文件就得进 .gitignore、可能被误提交；而 `~/.ngm` 本来就是
+// ngm 自己的状态区（mirror / content / cache 都在这儿）。
+func (l Layout) LockRoot() string { return filepath.Join(l.Home, "locks") }
+
 // EnsureDirs 创建布局所需的目录（mirror / content / cache）。
 //
 // 幂等；权限为 0755（父目录 0700 由 ~/.ngm 自身在必要时设置）。

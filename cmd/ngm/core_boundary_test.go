@@ -78,13 +78,15 @@ func TestCoreBoundaryForbidsLanguageSpecificImports(t *testing.T) {
 	}
 	// core/pathutil 是 v0.136 新增的**叶子包**（子路径分隔符的唯一定义），
 	// 不 import 任何其它 ngm 包，正是本判据允许的那类 core 包。
-	for _, pkg := range []string{"core/atomicfile", "core/digest", "core/errs", "core/git", "core/lock", "core/pathutil", "core/resolve", "core/vendor", "core/verify"} {
+	// core/proclock（v0.140）同理：项目级互斥锁，只用标准库文件操作，
+	// 不认识 JS/TS，也不认识 ngm 的其它包。
+	for _, pkg := range []string{"core/atomicfile", "core/digest", "core/errs", "core/git", "core/lock", "core/pathutil", "core/proclock", "core/resolve", "core/vendor", "core/verify"} {
 		if !scanned[pkg] {
 			t.Fatalf("%s was not scanned — the physical extraction regressed", pkg)
 		}
 	}
-	if len(scanned) != 10 {
-		t.Fatalf("core packages scanned = %d, want 10 — the boundary scope changed: %v",
+	if len(scanned) != 11 {
+		t.Fatalf("core packages scanned = %d, want 11 — the boundary scope changed: %v",
 			len(scanned), scanned)
 	}
 	if filesChecked < 20 {
