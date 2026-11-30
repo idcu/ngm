@@ -168,6 +168,8 @@ ngm 的配置全部是 JSON：便于机器生成、schema 校验与 CI diff。�
 
 `auto` / `hardlink` 落地的是指向 content store 的硬链接：**直接编辑 `ngm.vendor/` 里的文件会同时改写 content store**，且后续 `ngm install` 不会察觉。检测路径是 `ngm verify --content`。
 
+**local-dir 来源不写 content store**：它落地的是源目录的副本（`copy`/`auto`）或指向源目录的符号链接（`symlink`），因此没有 store 对象可对账。`ngm verify` 对它的落地层用 lock 里的 `dirDigest` 重放 vendor 副本（`--content` 逐文件哈希），`symlink` 模式下则校验链接目标仍解析到 lock 记录的源目录。`--json` 的 `coverage` 会如实说明这一层是否比过。
+
 ## NGM_HOME 与全局配置
 
 `NGM_HOME` 就是 `~/.ngm` 的位置，不是另一个 home：未设置时 mirror / module-cache / content store / global vendor 在 `<home>/.ngm/`，全局配置在 `<home>/.ngm/config.json`；设置 `NGM_HOME=<dir>` 后两者都跟着走。相对路径按当前工作目录解析为绝对路径。

@@ -8,9 +8,9 @@
 ## 一句话架构
 
 ```
-refType 声明 → commit 解析 → 内容 digest 锁定（archive / module）
+refType 声明 → commit 解析 → 内容 digest 锁定（archive / module / dir）
   → vendor 落地（mirror / module cache / content store / link tree）
-  → verify 漂移 + binding + 重放 + 落地四查
+  → verify 漂移 + binding + 重放 + 落地四查（local-dir 为 重放 + 落地，无 binding）
   → OSV / 白名单门禁 → 可复现构建
 ```
 

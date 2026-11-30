@@ -48,6 +48,7 @@ lock + ngm.json + 本地 mirror/content store
 
 - 码 2 禁止构建，`--allow-drift` 对它无效；码 1 默认阻断，可用 `--allow-drift` 降级为 0。
 - `0` 不等于"一切正常"：branch 前进（预期更新）也是 0，要严格拦下需 `--strict`。
+- `--strict` 的完整语义是"不接受说不清的状态"：预期更新升级为 1；**落地层没比成的依赖**（`not-applicable`，例如 lock 里缺 `dirDigest` 的 local-dir）升级为 4。后者用 4 而不是 1，是因为该做的动作不同——1 是"远端变了，更新锁"，4 是"证明缺了一块，先补齐资源"。
 - `ngm run` 是唯一例外：项目脚本自己的退出码原样透传（信号终止为 `128 + signal`），不映射到 0–6。
 - `ngm doctor` 是诊断型命令：结论写在报告里，命令本身恒退 0（用法错误退 3）。
 
@@ -70,16 +71,22 @@ const (
 
 **用途**：检查 ref 是否仍指向锁定 commit、digest 是否可本地重放一致、落地内容是否完好。
 
-**检查层**（每一项都记录，"没做"记为 `status: fail` + `operational: true`，不让数组变短）：
+**检查层**（每一项都记录，"没做"记为 `status: fail` + `operational: true`；
+对该来源**不成立**的检查记为 `status: "not-applicable"`——第三种状态，既不是通过也不是失败，
+不参与常规退出码判定，但会进 `coverage` 并被 `--strict` 视为证明不完整。数组不因"没做"而变短）：
 
 | 检查 | 内容 | 默认 |
 |------|------|------|
 | ref → commit | 在线读远端 ref 广播（`ls-remote`）；`--offline` 用本地 mirror 快照并标 stale | 是 |
 | binding | 模块条目的 `commit:subPath` tree OID 对比 `subtreeOid` | 是（本地可离线） |
-| digest 重放 | 根条目重放 `archiveDigest`；模块条目重放 `moduleDigest` | 是（本地可离线） |
-| 落地完整性 | vendor 与 content store 的存在性/链接校验 | 是 |
+| digest 重放 | 根条目重放 `archiveDigest`；模块条目重放 `moduleDigest`；local-dir 重算源目录 `dirDigest` | 是（本地可离线） |
+| 落地完整性 | vendor 与 content store 的存在性/链接校验；local-dir 用 lock 的 `dirDigest` 重放 vendor 副本（local-dir 不写 content store） | 是 |
 | 逐文件哈希 | `--content`（旧别名 `--deep`）追加全量字节比对 | 否 |
 | 签名 | `--signatures` 追加报告锁定 commit 的 Git 签名状态；`--require-signed` 强制 | 否 |
+
+**覆盖率**：`--json` 的 `coverage` 说明落地层到底覆盖了哪些依赖（`deps` / `compared` /
+`notCompared` / `notComparedNames`）。人读输出的末行 note 从这张表生成，**不再**从
+`--content` 开关推断"每个 vendor 文件都已哈希"——开关只说明请求了什么，覆盖率才说明做到了什么。
 
 **"预期更新" vs "非预期漂移"**：两者外部现象相同（ref 指向别的 commit），区别在新旧 commit 的祖先关系，
 用 `git merge-base --is-ancestor` 判定。快进 → `expected`（退 0，`--strict` 时退 1）；非快进 / tag 重打 /
