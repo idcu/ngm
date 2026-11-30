@@ -298,6 +298,14 @@ func (d *Dependency) Validate() error {
 		)
 	}
 	if d.RefType == RefTypeLocalDir {
+		// v0.139：local-dir 复制的是整个目录，`path` 没有意义。此前它会一路走到
+		// git 的 ls-tree 分支，报 GitFetch（"fatal: not a git repository"）——
+		// 与"配置写错了"这个事实相差很远，且退出码是 4（可重试）而非 3（改配置）。
+		if d.Path != "" {
+			return fieldErr(
+				fmt.Sprintf("local-dir dependency %q cannot declare `path` (%q)", d.Name, d.Path),
+				"local-dir copies the whole source directory: point `sourcePath` at the subdirectory instead")
+		}
 		// 手写声明允许 `auto`：install 时计算目录摘要并写入 lock，
 		// ngm.json 保持可读（adopt 式的坡道，避免自举悖论）。
 		if d.Ref != "auto" && !(strings.HasPrefix(d.Ref, "sha256:") && len(d.Ref) == len("sha256:")+64) {
