@@ -171,7 +171,7 @@ func TestRefLockFailureGetsItsOwnHint(t *testing.T) {
 		"'C:/Users/me/.ngm/mirror/github.com/o/r.git/./refs/heads/main.lock': File exists.\n" +
 		"Another git process seems to be running in this repository, or the lock file may be stale\n" +
 		"From C:/src\n ! f2f551a..fdee09d  main       -> main  (unable to update local ref)\n")
-	hint := hintForGitFailure(measured)
+	hint := hintForGitFailure(measured, []string{"git@github.com:o/r.git"}, false)
 	if !strings.Contains(hint, "another process") || !strings.Contains(hint, "re-run") {
 		t.Errorf("the hint must name the cause and the next step, got %q", hint)
 	}
@@ -182,10 +182,41 @@ func TestRefLockFailureGetsItsOwnHint(t *testing.T) {
 		{"missing repo", "fatal: repository 'https://x/y.git/' not found"},
 	} {
 		t.Run("must not steal "+tc.name, func(t *testing.T) {
-			got := hintForGitFailure([]byte(tc.stderr))
+			got := hintForGitFailure([]byte(tc.stderr), nil, false)
 			if strings.Contains(got, "another process") {
 				t.Errorf("%s: the lock hint must not be given for this failure: %q", tc.name, got)
 			}
 		})
+	}
+
+	// v0.139：host key 失败的 hint 必须带**具体主机**与可复制的 ssh-keyscan 命令；
+	// 并且只有在 ssh 来自内置默认时才追加"这不是你配的"那句——显式配了 ssh 的
+	// 用户不该被告知"你没配"。
+	// 注意：真实的 host key 失败**不含** "Permission denied"——含它的是认证失败
+	// （那是上一条 credentials 分支，本就不该给 known_hosts 建议）。
+	hostKey := []byte("Cloning into bare repository 'mirror/github.com/o/r.git'...\n" +
+		"Host key verification failed.\n" +
+		"fatal: Could not read from remote repository.\n")
+	implicit := hintForGitFailure(hostKey, []string{"git@github.com:o/r.git"}, true)
+	for _, want := range []string{"github.com", "ssh-keyscan -t ed25519 github.com",
+		"known_hosts", "git.defaultProtocol", "built-in default"} {
+		if !strings.Contains(implicit, want) {
+			t.Errorf("host-key hint (ssh from default) must contain %q, got %q", want, implicit)
+		}
+	}
+	explicit := hintForGitFailure(hostKey, []string{"git@github.com:o/r.git"}, false)
+	if !strings.Contains(explicit, "github.com") || !strings.Contains(explicit, "ssh-keyscan") {
+		t.Errorf("host-key hint must still name the host and the command, got %q", explicit)
+	}
+	if strings.Contains(explicit, "built-in default") {
+		t.Errorf("an explicitly configured ssh must not be described as a default, got %q", explicit)
+	}
+
+	// 主机名只在能确定时给：refspec 形态（src:dst）不能被误当主机。
+	if h := gitArgHost([]string{"main:refs/heads/main"}); h != "" {
+		t.Errorf("a refspec must not be read as a host, got %q", h)
+	}
+	if h := gitArgHost([]string{"--upload-pack=git", "https://user@example.com:8443/o/r.git"}); h != "example.com" {
+		t.Errorf("https URL host extraction = %q", h)
 	}
 }

@@ -95,6 +95,16 @@ func newProjectEnv(dirFlag string) (*projectEnv, error) {
 		proto = resolve.ParseProtocol(r.GlobalEffective.Git.DefaultProtocol, resolve.ProtocolSSH)
 		tokenEnvVars = r.GlobalEffective.Git.TokenEnvVars
 	}
+	// ssh 是内置默认、还是用户显式选的：只用于 host key 失败的 hint。
+	// 用户看着"我没配 ssh"却被告知去配 known_hosts，是最容易让人怀疑工具坏了的一步。
+	sshFromDefault := false
+	if proto == resolve.ProtocolSSH {
+		if r.GlobalEffective.Git == nil {
+			sshFromDefault = true // 完全没有 git 配置段：协议只可能来自内置默认
+		} else {
+			sshFromDefault = strings.TrimSpace(r.GlobalEffective.Git.DefaultProtocol) == ""
+		}
+	}
 	// 权限写错必须立刻报出来：把它当成"没配"会让用户以为
 	// 自己写的 deny 已经生效，而实际上整份列表都没被采用。
 	p, perr := newPermissionPolicy(r.GlobalEffective.Permissions)
@@ -111,7 +121,7 @@ func newProjectEnv(dirFlag string) (*projectEnv, error) {
 	//
 	// 读不出配置时退化为"只有内置表"：不比原来差，也绝不静默放宽。
 	secrets := git.SecretsFromEnvVars(git.MergeTokenEnvVars(tokenEnvVars))
-	gitOpts := git.Options{Secrets: secrets, Policy: pol}
+	gitOpts := git.Options{Secrets: secrets, Policy: pol, SSHFromDefault: sshFromDefault}
 
 	return &projectEnv{
 		ProjectDir:  projectDir,

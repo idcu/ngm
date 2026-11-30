@@ -46,6 +46,10 @@ type Options struct {
 	// Secrets 是需要在错误输出中被替换为 "***" 的字面量集合。
 	// 由调用方传入（通常来自 tokenEnvVars 的实际值）；本包不主动读取环境变量。
 	Secrets []string
+	// SSHFromDefault 表示本次使用的 ssh 协议来自**内置默认**（用户没有在
+	// `git.defaultProtocol` 里显式选择）。只影响 host key 失败的 hint：
+	// 那种失败下必须让用户知道"ssh 不是你配的"，否则他会去翻自己的配置。
+	SSHFromDefault bool
 	// OutputLimit 是 stdout 的保留上限；0 表示 boundbuf.DefaultLimit。
 	//
 	// 诊断输出用默认 1 MiB；`ls-tree` / `cat-file` 这类**数据输出**必须显式
@@ -157,7 +161,7 @@ func runGit(ctx context.Context, opts Options, stdin []byte, args ...string) (*R
 				redact(strings.Join(args, " "), opts.Secrets),
 				res.ExitCode,
 				redact(trimStderr(res.Stderr), opts.Secrets)),
-			hintForGitFailure(res.Stderr))
+			hintForGitFailure(res.Stderr, args, opts.SSHFromDefault))
 	}
 
 	return res, errs.Wrap(errs.CodeGitFetch, "git invocation failed", "", err)
@@ -296,7 +300,7 @@ func hasHijackPrefix(upper string) bool {
 // hintForGitFailure 依据 stderr 内容给出可操作建议。
 //
 // 覆盖 architecture/security-model.md 要求的"错误 Hint 必须指向具体凭证配置方式"。
-func hintForGitFailure(stderr []byte) string {
+func hintForGitFailure(stderr []byte, args []string, sshFromDefault bool) string {
 	s := strings.ToLower(string(stderr))
 	switch {
 	// 放在**最前面**：它是最具体的一类（git 只在 ref 级锁冲突时这么写），
@@ -334,10 +338,62 @@ func hintForGitFailure(stderr []byte) string {
 		strings.Contains(s, "not a git repository"):
 		return "verify the repository URL and that your account has access"
 	case strings.Contains(s, "host key verification failed"):
-		return "add the host to ~/.ssh/known_hosts (or `ssh-keyscan`), then re-run"
+		// 带上具体主机与可复制命令（v0.139：此前是"add the host ... (or `ssh-keyscan`)"
+		// 这种要用户自己补主机的句子）。另外，若这次 ssh 是**内置默认**而不是用户配置，
+		// 明确说出来——否则用户会以为"我明明没配 ssh，为什么它在用 ssh"。
+		host := gitArgHost(args)
+		if host == "" {
+			host = "<host>"
+		}
+		hint := "add " + host + " to ~/.ssh/known_hosts (`ssh-keyscan -t ed25519 " + host +
+			" >> ~/.ssh/known_hosts`), then re-run; or fetch over HTTPS instead by putting " +
+			`{"git":{"defaultProtocol":"https"}} in ~/.ngm/config.json`
+		if sshFromDefault {
+			hint += "; this run used ssh because `git.defaultProtocol` is not set (it is ngm's built-in default), " +
+				"not because your configuration asked for it"
+		}
+		return hint
 	default:
 		return "run the failing git command manually to inspect the cause"
 	}
+}
+
+// gitArgHost 从 git 参数里取出远端主机名，供 host key 失败的 hint 拼可复制命令。
+//
+// 只认两种确定形态：`scheme://[user@]host[:port]/...` 与 scp 形态
+// `[user@]host:path`（后者要求冒号前像主机名——含点且不含斜杠——避免把
+// `src:dst` 这类 refspec 误当主机）。
+func gitArgHost(args []string) string {
+	for _, a := range args {
+		if i := strings.Index(a, "://"); i >= 0 {
+			rest := a[i+3:]
+			if j := strings.Index(rest, "/"); j >= 0 {
+				rest = rest[:j]
+			}
+			if k := strings.LastIndex(rest, "@"); k >= 0 {
+				rest = rest[k+1:]
+			}
+			if h, _, ok := strings.Cut(rest, ":"); ok {
+				rest = h
+			}
+			if rest != "" {
+				return rest
+			}
+			continue
+		}
+		if at := strings.LastIndex(a, "@"); at >= 0 {
+			hostPart := a[at+1:]
+			if h, _, ok := strings.Cut(hostPart, ":"); ok && h != "" {
+				return h
+			}
+			continue
+		}
+		if h, _, ok := strings.Cut(a, ":"); ok &&
+			strings.Contains(h, ".") && !strings.Contains(h, "/") && !strings.Contains(h, "\\") {
+			return h
+		}
+	}
+	return ""
 }
 
 // redact 把 secrets 中的字面量替换为 "***"，并脱敏 URL userinfo。
