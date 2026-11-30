@@ -172,7 +172,7 @@ ngm 的配置全部是 JSON：便于机器生成、schema 校验与 CI diff。�
 
 ## NGM_HOME 与全局配置
 
-`NGM_HOME` 就是 `~/.ngm` 的位置，不是另一个 home：未设置时 mirror / module-cache / content store / global vendor 在 `<home>/.ngm/`，全局配置在 `<home>/.ngm/config.json`；设置 `NGM_HOME=<dir>` 后两者都跟着走。相对路径按当前工作目录解析为绝对路径。
+`NGM_HOME` 就是 `~/.ngm` 的位置，不是另一个 home：未设置时 mirror / module-cache / content store / global vendor / 项目锁目录（`locks/`，见[锁定机制](../architecture/locking.md#同一工程的并发-install)）在 `<home>/.ngm/`，全局配置在 `<home>/.ngm/config.json`；设置 `NGM_HOME=<dir>` 后两者都跟着走。相对路径按当前工作目录解析为绝对路径。
 
 `~/.ngm/config.json`：
 

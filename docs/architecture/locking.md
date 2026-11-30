@@ -99,6 +99,27 @@ MAJOR 变更是破坏性调整（含清单规范升级），旧 lock 明确报�
 
 `ngm.lock` **必须提交**：跨机器同结果、PR 可审计、CI 可离线复现。
 
+## 同一工程的并发 install
+
+`install` 与 `update` 会改动 `ngm.lock`、`ngm.mappings.json` 与 `ngm.vendor/`，而这三者
+是**单棵可变树**：两个进程交错执行时，先启动的那个会按自己读到的旧 lock 清理
+`ngm.vendor/`，把另一个刚落地的目录删掉，最后两边都报成功、磁盘上是两份安装的混合体。
+因此这两个命令共用一个**项目级锁**：
+
+| 项 | 取值 |
+|----|------|
+| 位置 | `~/.ngm/locks/install-<项目绝对路径的摘要>.lock`（不在项目树里，不需要 `.gitignore`） |
+| 获取 | `O_CREATE\|O_EXCL` 原子创建；文件内容记录 pid / host / 起始时间 |
+| 保活 | 持有者每 2s 刷新一次文件 mtime |
+| 陈旧判定 | mtime 超过 30s 没刷新 ⇒ 心跳已停 ⇒ 下一个进程接管并打印 `taking over a stale install lock` |
+| 等待 | 后者打印 `waiting for another ngm install …` 后继续等，默认上限 5 分钟 |
+| 超时 | exit **4**（资源类；不是 3——用户没写错配置），报错点名持有者 pid 与锁文件路径 |
+| 释放 | 命令结束即删除；发现在自己被接管时**拒绝**删除别人的锁 |
+| 重入 | 持锁期间拉起的子进程继承 `NGM_INSTALL_LOCK_PROJECT`；子进程再对**同一工程**安装时立刻 exit 4 并说明「父进程已持锁」，不空等超时。另一个工程不受影响 |
+
+只读命令（`verify` / `tree` / `doctor`）不取锁：它们不写任何东西，把自己挡在别人的
+写操作外面只会让 CI 无故阻塞。锁是**协作性**的，不承诺抵御恶意进程。
+
 ## 相关文档
 
 - [依赖解析](./dependency-resolution.md) · [可观测性](./observability.md) · [供应链防护](./supply-chain.md)
