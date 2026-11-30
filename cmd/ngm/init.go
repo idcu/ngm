@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/idcu/ngm/internal/config"
@@ -17,16 +18,21 @@ import (
 const initUsage = `ngm init — initialize a new project
 
 USAGE:
-  ngm init <name> [--runtime=node|deno] [--dir=<path>]
+  ngm init <name> [--runtime=node|deno] [--dir=<path>] [--with-package-json]
 
 FLAGS:
-  --runtime   "node" (default) or "deno"
-  --dir       target directory; defaults to current directory
-  --force     overwrite an existing ngm.json
+  --runtime              "node" (default) or "deno"
+  --dir                  target directory; defaults to current directory
+  --force                overwrite an existing ngm.json
+  --with-package-json    also write a minimal package.json (never overwrites an
+                         existing one); default is unchanged — ngm works without it
 
 WRITES:
-  <dir>/ngm.json       project config (LF, 2-space indent, fixed field order)
-  <dir>/src/index.ts   a minimal entry file, only when it does not exist yet
+  <dir>/ngm.json         project config (LF, 2-space indent, fixed field order)
+  <dir>/src/index.ts     a minimal entry file, only when it does not exist yet
+  <dir>/package.json     only with --with-package-json, and only when absent:
+                         name/version/private/type plus build and verify
+                         scripts that delegate to ngm
 
   The generated ngm.json points "main" at that entry, so the quickstart flow
   (init -> add -> install -> verify -> build) works without extra arguments.
@@ -63,11 +69,14 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	runtime := fs.String("runtime", "node", "project runtime (node|deno)")
 	dir := fs.String("dir", ".", "target directory")
 	force := fs.Bool("force", false, "overwrite existing ngm.json")
+	withPkg := fs.Bool("with-package-json", false,
+		"also write a minimal package.json (never overwrites)")
 
 	c := newCmdContextNoJSON(ctx, args, stdout, stderr, fs)
 	c.usage(initUsage)
 	if !c.parse([]flagSpec{
 		{Name: "runtime"}, {Name: "dir"}, {Name: "force", Bool: true},
+		{Name: "with-package-json", Bool: true},
 	}, nil) {
 		return 3
 	}
@@ -135,6 +144,22 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "created %s\n", cfgPath)
 
+	// 可选的 package.json：只有显式 --with-package-json 才写，且**绝不覆盖**。
+	// 默认产物保持不变——ngm 本身不需要它（`run` 会回退到 ngm.json 的 scripts），
+	// 但接了 npm 生态的项目在 init 之后总要手写一个，这一步交给开关而不是默认行为。
+	if *withPkg {
+		pkgPath := filepath.Join(target, "package.json")
+		if _, err := os.Stat(pkgPath); err == nil {
+			fmt.Fprintf(stdout, "kept    %s (already exists)\n", pkgPath)
+		} else {
+			if err := atomicfile.Write(pkgPath, initPackageJSON(name, *runtime)); err != nil {
+				return c.fail(errs.Wrap(errs.CodeConfigInvalid, "write package.json",
+					"check that the project directory is writable; ngm.json was written, package.json was not", err))
+			}
+			fmt.Fprintf(stdout, "created %s\n", pkgPath)
+		}
+	}
+
 	if _, err := os.Stat(entryPath); err == nil {
 		fmt.Fprintf(stdout, "kept    %s (already exists)\n", entryPath)
 		return 0
@@ -149,6 +174,29 @@ func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "created %s\n", entryPath)
 	return 0
+}
+
+// initPackageJSON 生成 `--with-package-json` 的最小 package.json。
+//
+// 只写"接上 npm 生态需要的最小集"：name / version / private / type 加两条委托给
+// ngm 的脚本。刻意不写 main、也不写依赖——模块入口与依赖真相由 ngm.json 与
+// ngm.lock 决定，两份清单在这一点上各说一套只会制造漂移。
+func initPackageJSON(projectName, runtime string) []byte {
+	short := projectName
+	if i := strings.LastIndexAny(short, "/:"); i >= 0 && i+1 < len(short) {
+		short = short[i+1:]
+	}
+	moduleType := ""
+	if runtime == "node" {
+		moduleType = ",\n  \"type\": \"module\""
+	}
+	return []byte("{\n  \"name\": " + strconv.Quote(short) + ",\n" +
+		"  \"version\": \"0.1.0\",\n" +
+		"  \"private\": true" + moduleType + ",\n" +
+		"  \"scripts\": {\n" +
+		"    \"build\": \"ngm build\",\n" +
+		"    \"verify\": \"ngm verify\"\n" +
+		"  }\n}\n")
 }
 
 func validRuntimeChoice(s string) bool {
