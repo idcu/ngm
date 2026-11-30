@@ -17,17 +17,18 @@ Catalog.Probe（可用性判定 + run:<engine> 闸门 + 版本 spawn 同一条�
 adapter（embed / subprocess / wasm）→ 引擎进程 → 结构化结果
         │
         ▼
-失败映射：未声明 exit 3 / 没装 exit 5 / 引擎自己失败 exit 1 / gate 拒绝 exit 3
+失败映射：三类失败 → exit 3 / 5 / 1（分层口径见 [observability](observability.md)）
 ```
 
 **状态**：条目按 `(name, kind)` 唯一；同一个 esbuild 可注册 `bundle` + `transform` 两个 kind。
 内置清单只收录已适配引擎；新增条目一律 `optional`——没装不算 issue，用到那一刻才失败并给安装提示。
 
-**失败语义**：三类很容易误读的失败必须分开——
+**失败语义**：三类很容易误读的失败必须分开。码值（3 / 5 / 1）的分层口径以
+[observability.md](observability.md) 的「3 与 5 的分层」为**唯一出处**，这里只写本层特有的行为：
 
-- 未声明该 kind 的引擎 → exit 3，报错点名 kind、列出候选、指向 `ngm.engines.json`
-- 声明了但没装 / 干不了该能力 → exit 5（拿 esbuild 顶类型检查会被明确拒绝，不静默当作通过）
-- 引擎跑起来了但自己失败 → exit 1，引擎原始退出码保留在消息与 `--json` 里，不透传
+- 未声明该 kind 的引擎：报错点名 kind、列出候选、指向 `ngm.engines.json`
+- 声明了但没装 / 干不了该能力：拿 esbuild 顶类型检查会被明确拒绝，不静默当作通过
+- 引擎跑起来了但自己失败：引擎原始退出码保留在消息与 `--json` 里，不透传
 
 `run:<engine>` 闸门排在可用性与能力之后：引擎根本没装时正确的码是 5，顺序反了会给用户一条永远没用的授权建议。
 

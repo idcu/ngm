@@ -15,6 +15,8 @@ ngm init github.com/my-org/my-app --runtime=node
 
 生成 `ngm.json` 与 `src/index.ts`（入口已存在时不覆盖）。`--runtime` 只接受 `node` / `deno`；目录里已有 `ngm.json` 时返回 exit 3。
 
+要接 npm 生态，就在同一目录补一条 `npm init -y`，或者直接 `ngm init … --with-package-json` 生成一份最小清单（`name`/`version`/`private`/`type` 加 `build`、`verify` 两条委托给 ngm 的脚本；**已存在的 `package.json` 不会被覆盖**）。不用 npm 的项目把脚本写进 `ngm.json` 的 `scripts`，`ngm run` 会用它——ngm 不依赖 `package.json` 才能工作。
+
 `ngm.json` 的关键字段：
 
 ```json
@@ -33,6 +35,21 @@ ngm init github.com/my-org/my-app --runtime=node
 `schemaVersion` 必须是 3；`vendor.mode` 默认 `local`，依赖落在项目的 `ngm.vendor/`。
 
 ## 2. 添加依赖
+
+### 先解决首次拉取（SSH）
+
+`git.defaultProtocol` 的**默认值是 `ssh`**（不是 https）。干净机器上没有 `~/.ssh/known_hosts`，第一次 `ngm add` / `ngm install` 拉公开仓库会以 **exit 4** 失败，报 `Host key verification failed`。两条出路任选：
+
+```bash
+# A. 继续用 ssh：把主机公钥写进 known_hosts（换仓库时把 github.com 换成对应域名）
+ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
+
+# B. 改用 https：编辑 ~/.ngm/config.json，写入下面这段（ngm 没有 config set 子命令）
+#    {"git":{"defaultProtocol":"https"}}
+ngm config show        # 核对生效的 git.defaultProtocol
+```
+
+失败时的 hint 会带上**具体主机**与上面两条命令；如果这次 ssh 来自内置默认而非你的配置，hint 里会明说这一点。
 
 ```bash
 # tag：解析为 tag 当前指向的 commit
