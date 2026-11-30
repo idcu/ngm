@@ -146,6 +146,12 @@ func RenderSARIF(rep *Report, toolVersion string) ([]byte, error) {
 			if c.Status == StatusOK && !c.Operational {
 				continue
 			}
+			// not-applicable 不是结论，进 SARIF 会让每个 local-dir 依赖都带一条
+			// 告警，而 CI 的 annotation 是给人看的"要修什么"。覆盖率由
+			// `--json` 的 `coverage` 承载（v0.137）。
+			if c.Status == StatusNotApplicable {
+				continue
+			}
 			if c.Operational {
 				emittedOperational = true
 			}

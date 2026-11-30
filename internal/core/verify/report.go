@@ -32,7 +32,12 @@ import (
 //
 // 与 lockfileVersion / 清单规范版本无关：报告是 CLI 的对外契约，
 // 不与仓库格式绑定，因此单独演进。
-const ReportVersion = 1
+//
+// v2（v0.138）：新增 `status: "not-applicable"`、`coverage`、`dirDigest`。
+// 加版本号而不是悄悄加字段，是因为 `not-applicable` 是一个**新的状态取值**：
+// 只认 "ok"/"fail" 的严格消费者必须有机会察觉，而不是把一个未知取值
+// 当成"非 ok 即失败"来读——那恰好会把"没检查"读成"检查不过"。
+const ReportVersion = 2
 
 // 检查名（也用于 --json 的 `checks[].check`）。
 const (
@@ -55,6 +60,13 @@ const (
 	StatusOK = "ok"
 	// StatusFail 表示该检查未通过（含"未能完成"）。
 	StatusFail = "fail"
+	// StatusNotApplicable 表示这条检查**没有可施加的对象**，因此既不是通过也不是失败。
+	//
+	// 与 fail + operational 的区别：后者是"该查却没查成"（资源缺失、网络失败，
+	// 退 4），前者是"这条检查对这类来源不成立"（例如 local-dir 没有 Git 形状的
+	// binding）。把它写成 fail 会让退出码说谎，写成 ok 会让覆盖率说谎；因此必须有
+	// 第三种状态，并让 `coverage` 如实统计它（v0.138）。
+	StatusNotApplicable = "not-applicable"
 )
 
 // DriftKind 是漂移分类，取值为 observability.md 定义的三种之一。
@@ -145,7 +157,12 @@ type DepResult struct {
 	ModuleDigest  string `json:"moduleDigest,omitempty"`
 	SubtreeOid    string `json:"subtreeOid,omitempty"`
 	Version       string `json:"version,omitempty"`
-	VendorPath    string `json:"vendorPath,omitempty"`
+	// DirDigest 是 local-dir 来源的内容锚点（archiveDigest 对本地目录不成立）。
+	//
+	// 回显它有两个用处：`--json` 的消费者能看出"这个依赖的锚点是目录摘要"，
+	// 人读输出也有东西可显示——local-dir 没有 commit，此前那一列是空的（v0.138）。
+	DirDigest  string `json:"dirDigest,omitempty"`
+	VendorPath string `json:"vendorPath,omitempty"`
 
 	// ResolvedCommit 是本次重新解析得到的 commit。与 Commit 不同即表示 ref 已移动。
 	ResolvedCommit string `json:"resolvedCommit,omitempty"`
@@ -183,9 +200,30 @@ type Summary struct {
 	Critical   int `json:"critical"`
 	// Operational 是未能完成校验的依赖数（网络/资源缺失）。
 	Operational int `json:"operational"`
+	// NotApplicable 是"至少有一条检查对该来源不成立"的依赖数。
+	//
+	// 它不参与 ExitCode 的常规判定（既不是结论也不是资源缺失）；
+	// `--strict` 会把它当作"证明不完整"处理（见 Report.ExitCode）。
+	NotApplicable int `json:"notApplicable,omitempty"`
 	// ExitCode 是本次 verify 的全局退出码：0 / 1 / 2 / 4。
 	// 3 由 CLI 层在"lock 缺失或非法"等场景直接返回，不出现在本报告里。
 	ExitCode int `json:"exitCode"`
+}
+
+// Coverage 是"落地层到底覆盖了多少依赖"的读数（v0.138）。
+//
+// 为什么单独一张表：此前的末行 note 只看 `deep` 开关，于是 local-dir 依赖
+// **一个文件都没比**，输出仍写着 "every vendor file was hashed"。覆盖率必须
+// 从实际结论里数出来，而不是从开关推出来——这是那句话唯一可靠的来源。
+type Coverage struct {
+	// Deps 是本次参与校验的依赖数（含被 `<dep>` 过滤后的子集）。
+	Deps int `json:"deps"`
+	// Compared 是落地层真正比对过的依赖数（通过，或已确证不符）。
+	Compared int `json:"compared"`
+	// NotCompared 是落地层没比成的依赖数（资源缺失 / 对该来源不成立）。
+	NotCompared int `json:"notCompared"`
+	// NotComparedNames 是上面那批依赖的名字，按 lock 顺序（报告要可 diff）。
+	NotComparedNames []string `json:"notComparedNames,omitempty"`
 }
 
 // Report 是一次 verify 的完整结果。
@@ -198,6 +236,8 @@ type Report struct {
 	AllowDrift   bool        `json:"allowDrift"`
 	Dependencies []DepResult `json:"dependencies"`
 	Summary      Summary     `json:"summary"`
+	// Coverage 是落地层的覆盖率读数（由 Summarize 计算，来自各依赖的真实结论）。
+	Coverage Coverage `json:"coverage"`
 	// Notes 是"这份报告怎么来的"的补充说明（v0.102）。
 	//
 	// 第一个使用者是选择性 verify：过滤 lock 时会把 requiredBy 裁剪到子集内，
@@ -266,6 +306,22 @@ func (r *Report) ExitCode() int {
 		return errs.CodeDigestMismatch.ExitCode()
 	case hasOperational:
 		return errs.CodeGitFetch.ExitCode()
+	// v0.138：`--strict` 不再只管"预期更新"。它现在的完整语义是
+	// "不接受任何'说不清'的状态"：预期更新算失败（退 1），
+	// **声明了 not-applicable 的依赖也算失败**（退 4，证明不完整）。
+	//
+	// 为什么用 4 而不是 1：这两类问题该做的动作不同。1 = "远端变了，更新锁"，
+	// 4 = "证明缺了一块，先把资源补齐再谈结论"。把它们压成同一个码，
+	// CI 就只能看到"红"，看不到"红在哪一层"——正是本轮要收口的那种含糊。
+	//
+	// 判据只认**显式**的 not-applicable，不认"数组里根本没有 landing 条目"：
+	// 后者是畸形报告（构造出来的 Report），若也升级就会改变既有优先级契约
+	// （v0.66 冻结的 precedence 测试用不含 checks 的夹具）；而覆盖率那边
+	// 仍会把两种情况都算作"没比过"——显示要诚实，退出码只对该负责的状态负责。
+	//
+	// 位置在 unexpected 之前：4（证明不完整）比 1（可重试的漂移）更需要先被看见。
+	case r.Strict && r.HasUncheckedDeps():
+		return errs.CodeGitFetch.ExitCode()
 	case hasUnexpected && !r.AllowDrift:
 		return errs.CodeRefDrift.ExitCode()
 	case hasExpected && r.Strict:
@@ -275,11 +331,26 @@ func (r *Report) ExitCode() int {
 	}
 }
 
+// HasUncheckedDeps 报告是否存在"显式声明某条检查不成立"的依赖。
+//
+// 只认 `status: not-applicable`（不接受"数组里没有 landing 条目"这种畸形输入）：
+// `--strict` 负责的是"我们明知没比却放行"的状态，不是替畸形报告兜底。
+// 现场遍历而不是读 Summary 缓存：ExitCode 可能在 Summarize 之前被调用。
+func (r *Report) HasUncheckedDeps() bool {
+	for i := range r.Dependencies {
+		if r.Dependencies[i].HasNotApplicable() {
+			return true
+		}
+	}
+	return false
+}
+
 // Summarize 依据 Dependencies 重新计算 Summary（含 ExitCode）并写回。
 //
 // 必须在所有依赖检查完成后调用一次；Report 的其他字段不受影响。
 func (r *Report) Summarize() {
 	s := Summary{Total: len(r.Dependencies)}
+	cov := Coverage{Deps: len(r.Dependencies)}
 	for i := range r.Dependencies {
 		d := &r.Dependencies[i]
 		// 先按 driftKind 归类，再单独累加 operational。
@@ -304,9 +375,58 @@ func (r *Report) Summarize() {
 		if d.Err != "" {
 			s.Operational++
 		}
+		if d.HasNotApplicable() {
+			s.NotApplicable++
+		}
+		// 覆盖率只认"落地层真的比过"：通过或已确证不符都算比过，
+		// 而"没装"（operational）与"对它不成立"（not-applicable）都不算。
+		if d.LandingCompared() {
+			cov.Compared++
+		} else {
+			cov.NotCompared++
+			cov.NotComparedNames = append(cov.NotComparedNames, d.Key())
+		}
 	}
 	s.ExitCode = r.ExitCode()
 	r.Summary = s
+	r.Coverage = cov
+}
+
+// HasNotApplicable 报告该依赖是否有"对该来源不成立"的检查。
+func (d *DepResult) HasNotApplicable() bool {
+	for _, c := range d.Checks {
+		if c.Status == StatusNotApplicable {
+			return true
+		}
+	}
+	return false
+}
+
+// LandingCompared 报告落地层是否真的比对过。
+//
+// 口径（v0.138）：只有 landing 检查得出**结论**才算比过——
+// `ok`，或 `fail` 但**不是** operational（即"已确证不符"）。
+// `not-applicable`、`fail + operational`、以及压根没有 landing 条目，
+// 一律算没比过：一句话不能说比没比过的东西。
+func (d *DepResult) LandingCompared() bool {
+	for _, c := range d.Checks {
+		if c.Check != CheckLanding {
+			continue
+		}
+		if c.Status == StatusNotApplicable {
+			return false
+		}
+		return !c.Operational
+	}
+	return false
+}
+
+// Key 返回与 lock 同口径的依赖标识（name 或 name#subPath），用于覆盖率名单。
+func (d *DepResult) Key() string {
+	if d.SubPath == "" {
+		return d.Name
+	}
+	return d.Name + "#" + d.SubPath
 }
 
 // Marshal 返回确定格式的 --json 字节流。

@@ -45,8 +45,13 @@ func TestLocalDirVerifyDetectsDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Checks) != 1 || got.Checks[0].Status != StatusOK {
+	if len(got.Checks) != 2 || got.Checks[0].Status != StatusOK {
 		t.Fatalf("clean local dir must pass: %#v", got.Checks)
+	}
+	// 第二项是落地层：本片只如实登记"没比对"（真检查在下一片），
+	// 但它必须**存在**——数组短一条与"那条通过了"在数据上长得一模一样。
+	if got.Checks[1].Check != CheckLanding || got.Checks[1].Status != StatusNotApplicable {
+		t.Fatalf("local-dir must record a landing entry: %#v", got.Checks[1])
 	}
 
 	// 改一个字节 → Critical 漂移
@@ -57,7 +62,7 @@ func TestLocalDirVerifyDetectsDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Checks) != 1 || got.Checks[0].Status != StatusFail || got.Checks[0].Drift != DriftCritical {
+	if len(got.Checks) != 2 || got.Checks[0].Status != StatusFail || got.Checks[0].Drift != DriftCritical {
 		t.Fatalf("changed local dir must be DriftCritical: %#v", got.Checks)
 	}
 	// 已确证的篡改是**结论**，不是操作性失败：诊断放在 check.Detail，
@@ -85,7 +90,7 @@ func TestLocalDirVerifyOfflineAndMissingResolver(t *testing.T) {
 
 	// 未注入 resolver → operational fail（不是结论）
 	got, _ := verifyLocalDir(d, Options{ProjectRoot: "/x"}, res)
-	if len(got.Checks) != 1 || !got.Checks[0].Operational {
+	if len(got.Checks) != 2 || !got.Checks[0].Operational {
 		t.Fatalf("missing resolver must be operational: %#v", got.Checks)
 	}
 
@@ -99,7 +104,7 @@ func TestLocalDirVerifyOfflineAndMissingResolver(t *testing.T) {
 		Offline:         true,
 		ResolveLocalDir: localfs.BuildDirDigest,
 	}, res)
-	if len(got.Checks) != 1 || got.Checks[0].Operational {
+	if len(got.Checks) != 2 || got.Checks[0].Operational {
 		t.Fatalf("offline local verify must still reach a conclusion: %#v", got.Checks)
 	}
 	_ = context.Background() // 显式说明本测试不需要上下文（verifyLocalDir 同步）

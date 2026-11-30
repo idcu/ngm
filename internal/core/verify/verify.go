@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/idcu/ngm/internal/core/digest"
 	"github.com/idcu/ngm/internal/core/errs"
 	"github.com/idcu/ngm/internal/core/git"
+	"github.com/idcu/ngm/internal/core/localfs"
 	"github.com/idcu/ngm/internal/core/lock"
 	"github.com/idcu/ngm/internal/core/resolve"
 	"github.com/idcu/ngm/internal/core/vendor"
@@ -223,10 +225,213 @@ func Run(ctx context.Context, lf *lock.File, opts Options) (Report, error) {
 // 让其余依赖仍能得到结论（部分报告比中止更有用）。
 // verifyLocalDir 验证 local-dir 来源（ADR-052）。
 //
-// 证明链只有一项实质检查：重算源目录 dirDigest 并与 lock 的锚点比对。
-// 目录内容被改 → 摘要不同 → DriftCritical（exit 2）。
+// 证明链有两项：重算源目录 dirDigest 并与 lock 的锚点比对（local-snapshot），
+// 以及比对落地副本（landing）。目录内容被改 → 摘要不同 → DriftCritical（exit 2）。
 // 它天然离线：不查 ref、不重放 git tree，因此 --offline 也有完整结论。
+//
+// 为什么把 landing 单独放一层而不是"算完源摘要就返回"（v0.138）：
+// 源目录通过只证明"源没变"，不证明"vendor 里放着的是同一份字节"。
+// 此前这一支直接 return，于是 vendor 树被整棵删掉、或副本被改，
+// `verify` 仍报 `✓ match`，而末行还在说"每个 vendor 文件都已哈希"。
 func verifyLocalDir(d *lock.Dependency, opts Options, res DepResult) (DepResult, error) {
+	res, _ = verifyLocalDirSnapshot(d, opts, res)
+	// 源目录已确证不符时，落地层"与源一致"就不再是"与 lock 一致"——
+	// 这个区别必须写进 detail，否则一行 ✓ 会盖过上面那条 ✗。
+	sourceFailed := res.DriftKind == DriftCritical
+	landing, proof := localDirLanding(d, opts, sourceFailed)
+	res.Content = proof
+	res.Checks = append(res.Checks, landing)
+	// 与 git 依赖同一口径（v0.102/v0.138）：落地层"没能比对"必须让整体退出码变成 4。
+	// 只补一次，且不覆盖 critical 的结论。
+	if landing.Operational && res.Err == "" {
+		res.Err = landing.Detail
+		res.ErrHint = "run `ngm install` to materialize the missing resources"
+	}
+	res.DriftKind = aggregateDrift(res.Checks)
+	res.Remediation = remediationFor(&res)
+	return res, nil
+}
+
+// localDirLanding 是 local-dir 的落地层检查。
+//
+// 参照物不来自 content store：local-dir **从不写 store**（install 侧只做源目录
+// 校验 + 复制），因此 store 里永远没有这个 digest。可用参照物有两个：
+//
+//	源目录    结构/逐文件比对的一端（与 git 依赖的 vendor↔store 同一种判定）
+//	dirDigest 内容级重放的**权威锚点**（lock 里记的那一份）
+//
+// 分工与 git 依赖完全同轴：
+//
+//	默认（结构）  比路径集合 / symlink 目标 / 文件大小（只 stat，不读字节）
+//	--content     追加"从落地字节重放 dirDigest 并与 lock 比"，以及逐文件哈希
+//
+// `linkMode: symlink` 是第三种形态：落地的是指向源目录的链接，**没有副本可重放**，
+// 因此只校验链接仍解析到 lock 记录的源目录（悬空 = 没装好；指错 = 落地被换）。
+func localDirLanding(d *lock.Dependency, opts Options, sourceFailed bool) (CheckResult, *ContentProof) {
+	if d.DirDigest == "" {
+		return CheckResult{Check: CheckLanding, Status: StatusNotApplicable,
+			Detail: "not compared: ngm.lock has no dirDigest for this local directory"}, nil
+	}
+	if opts.VendorRoot == "" {
+		return CheckResult{Check: CheckLanding, Status: StatusNotApplicable,
+			Detail: "not compared: no vendor root is configured"}, nil
+	}
+	rel := vendor.VendorPathFor(d.VendorPath, d.SubPath)
+	if !lock.IsSafeVendorPath(rel) {
+		// 与 git 依赖同一道读取端白名单：越界条目连 stat 都不做（S1-4）。
+		return CheckResult{Check: CheckLanding, Status: StatusFail, Drift: DriftCritical,
+			Detail: "lock path escapes the vendor root: " + rel + " (refused to look at it)"}, nil
+	}
+	tree := filepath.Join(opts.VendorRoot, filepath.FromSlash(rel))
+
+	info, err := os.Lstat(tree)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return localDirLandingOperational("vendor path is missing: " + tree + "; run `ngm install` to materialize it")
+		}
+		return localDirLandingOperational("cannot stat the vendor path: " + err.Error())
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return localDirLandingLink(d, opts, tree)
+	}
+	if !info.IsDir() {
+		return CheckResult{Check: CheckLanding, Status: StatusFail, Drift: DriftCritical,
+			Detail: "vendor path is not a directory: " + tree}, nil
+	}
+
+	src, serr := localDirSourcePath(d, opts)
+	if serr != nil {
+		return localDirLandingOperational("cannot locate the source directory: " + serr.Error())
+	}
+
+	var vr vendor.VerifyResult
+	if opts.Deep {
+		vr, err = vendor.VerifyVendorTree(tree, src)
+	} else {
+		vr, err = vendor.VerifyVendorTreeShallow(tree, src)
+	}
+	if err != nil {
+		return localDirLandingOperational("cannot compare the vendor tree with the source directory: " + err.Error())
+	}
+
+	var critical []string
+	var proof *ContentProof
+	if opts.Deep {
+		// 内容级的**权威**判据：从落地字节重放 dirDigest，与 lock 里那一份比。
+		// 与源目录的一致性只是定位手段——两侧同时被改时它看不出来，而 lock 能。
+		landingDigest, derr := localfs.BuildDirDigest(tree)
+		if derr != nil {
+			return localDirLandingOperational("cannot replay the vendor dirDigest: " + derr.Error())
+		}
+		proof = &ContentProof{
+			Level:          "content",
+			ExpectedDigest: d.DirDigest,
+			ComputedDigest: landingDigest,
+			ExpectedSource: "ngm.lock dirDigest (local-dir); per-file expected bytes come from the source directory",
+			Files:          vr.Files,
+			Symlinks:       vr.Symlinks,
+			Mismatches:     []ContentMismatch{},
+		}
+		for _, m := range vr.Details {
+			proof.Mismatches = append(proof.Mismatches, ContentMismatch{
+				Path: m.Path, Kind: m.Kind, Expected: m.Expected, Actual: m.Actual,
+			})
+		}
+		if landingDigest != d.DirDigest {
+			critical = append(critical, fmt.Sprintf(
+				"vendor dirDigest mismatch: the landed tree hashes to %s but ngm.lock says %s",
+				shortDigest(landingDigest), shortDigest(d.DirDigest)))
+			proof.Mismatches = append(proof.Mismatches, ContentMismatch{
+				Path: ".", Kind: "digest", Expected: d.DirDigest, Actual: landingDigest,
+			})
+		}
+	}
+
+	if len(vr.Mismatches) > 0 {
+		// 比对是相对源目录的：源已被确证改动时，"vendor 与源不一致"仍然值得报，
+		// 但它是"哪一侧被改"的定位信息，结论仍由上面的 dirDigest 锚点给。
+		critical = append(critical, "vendor tree differs from the source directory: "+
+			strings.Join(vr.Mismatches, "; "))
+	}
+	if len(critical) > 0 {
+		return CheckResult{Check: CheckLanding, Status: StatusFail, Drift: DriftCritical,
+			Detail: strings.Join(critical, "; ")}, proof
+	}
+
+	mode := "structure only"
+	if opts.Deep {
+		mode = "structure + dirDigest replay + content hashes"
+	}
+	detail := fmt.Sprintf("vendor tree matches the source directory (%d files, %d symlinks; %s)",
+		vr.Files, vr.Symlinks, mode)
+	if sourceFailed {
+		detail += "; note: the source directory itself differs from ngm.lock, " +
+			"so this comparison is relative to the source"
+	}
+	return CheckResult{Check: CheckLanding, Status: StatusOK, Detail: detail}, proof
+}
+
+// localDirLandingLink 校验 `linkMode: symlink` 的落地形态。
+//
+// 该模式下 vendor 是指向源目录的链接：内容就是源，没有副本可重放。
+// 会坏的是**链接本身**——项目目录被移动/复制后链接悬空，或被换成别的目录。
+// 此前这一形态完全没有检查：链接断了 `ngm verify` 依然 ✓（v0.138）。
+func localDirLandingLink(d *lock.Dependency, opts Options, tree string) (CheckResult, *ContentProof) {
+	target, err := os.Readlink(tree)
+	if err != nil {
+		return localDirLandingOperational("cannot read the vendor symlink: " + err.Error())
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(tree), target)
+	}
+	expected, serr := localDirSourcePath(d, opts)
+	if serr != nil {
+		return localDirLandingOperational("cannot locate the source directory: " + serr.Error())
+	}
+	st, statErr := os.Stat(target)
+	if statErr != nil || !st.IsDir() {
+		return localDirLandingOperational(fmt.Sprintf(
+			"vendor symlink points at %s, which is not a readable directory (broken link); "+
+				"run `ngm install` to recreate it", target))
+	}
+	if !samePath(target, expected) {
+		return CheckResult{Check: CheckLanding, Status: StatusFail, Drift: DriftCritical,
+			Detail: fmt.Sprintf(
+				"vendor symlink points at %s but the locked source directory is %s "+
+					"(the link was retargeted)", target, expected)}, nil
+	}
+	return CheckResult{Check: CheckLanding, Status: StatusOK,
+		Detail: "vendor is a symlink to the source directory (" + target + "); " +
+			"linkMode is symlink, so there is no copy to replay"}, nil
+}
+
+// localDirLandingOperational 构造"没能比对"的结论（exit 4，不是篡改结论）。
+func localDirLandingOperational(detail string) (CheckResult, *ContentProof) {
+	return CheckResult{Check: CheckLanding, Status: StatusFail, Operational: true, Detail: detail}, nil
+}
+
+// localDirSourcePath 把 lock 的 sourcePath 解析为项目内的绝对路径。
+func localDirSourcePath(d *lock.Dependency, opts Options) (string, error) {
+	if opts.ProjectRoot == "" || d.SourcePath == "" {
+		return "", fmt.Errorf("projectRoot or sourcePath is empty")
+	}
+	return filepath.Join(opts.ProjectRoot,
+		filepath.FromSlash(strings.ReplaceAll(d.SourcePath, "/", string(filepath.Separator)))), nil
+}
+
+// samePath 比较两个路径是否指向同一位置（Windows 大小写不敏感）。
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// verifyLocalDirSnapshot 是 local-dir 的源目录检查（ADR-052）。
+//
+// 它回答"源目录还是不是锁定的那一份"，不涉及 vendor 落地。
+func verifyLocalDirSnapshot(d *lock.Dependency, opts Options, res DepResult) (DepResult, error) {
 	snap := CheckResult{Check: CheckLocalSnapshot}
 	if opts.ResolveLocalDir == nil {
 		snap.Status = StatusFail
@@ -244,7 +449,15 @@ func verifyLocalDir(d *lock.Dependency, opts Options, res DepResult) (DepResult,
 		res.Err = snap.Detail
 		return res, nil
 	}
-	abs := filepath.Join(opts.ProjectRoot, filepath.FromSlash(strings.ReplaceAll(d.SourcePath, "/", string(filepath.Separator))))
+	abs, aerr := localDirSourcePath(d, opts)
+	if aerr != nil {
+		snap.Status = StatusFail
+		snap.Operational = true
+		snap.Detail = "not attempted: " + aerr.Error()
+		res.Checks = append(res.Checks, snap)
+		res.Err = snap.Detail
+		return res, nil
+	}
 	actual, err := opts.ResolveLocalDir(abs)
 	if err != nil {
 		snap.Status = StatusFail
@@ -252,6 +465,22 @@ func verifyLocalDir(d *lock.Dependency, opts Options, res DepResult) (DepResult,
 		snap.Detail = "cannot read source directory: " + err.Error()
 		res.Checks = append(res.Checks, snap)
 		res.Err = snap.Detail
+		return res, nil
+	}
+	if d.DirDigest == "" {
+		// v0.138：lock 里没有 dirDigest（v0.6 之前的锁，或人工改过）意味着
+		// **没有锚点可比**，不是"源目录被改了"。此前这里与空串比较 →
+		// 恒不相等 → critical(2)：把"无法证明"判成"已确证篡改"，
+		// 既冤枉（用户没改过任何东西）又不可执行（重装也补不出锚点）。
+		//
+		// 现在如实记为 not-applicable：常规 verify 不因此变红，
+		// `--strict` 下退 4（"证明不完整"），与落地层同一口径。
+		// **只降级这一种输入**——锚点存在时的一切比对逻辑未动，
+		// 真内容损坏仍然走下面的 critical(2)。
+		snap.Status = StatusNotApplicable
+		snap.Detail = "not compared: ngm.lock has no dirDigest for this local directory " +
+			"(lock predates the anchor, or was edited by hand)"
+		res.Checks = append(res.Checks, snap)
 		return res, nil
 	}
 	if actual != d.DirDigest {
@@ -293,6 +522,7 @@ func verifyOne(ctx context.Context, d *lock.Dependency, store *vendor.ContentSto
 		ModuleDigest:  d.ModuleDigest,
 		SubtreeOid:    d.SubtreeOid,
 		Version:       d.Version,
+		DirDigest:     d.DirDigest,
 		VendorPath:    d.VendorPath,
 		Stale:         opts.Offline,
 		Checks:        []CheckResult{},

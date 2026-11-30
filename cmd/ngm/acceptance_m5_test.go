@@ -219,8 +219,10 @@ func TestM5Acceptance(t *testing.T) {
 		if err := json.Unmarshal([]byte(jout), &rep); err != nil {
 			t.Fatalf("--json is not valid JSON: %v\n%s", err, jout)
 		}
-		if rep.Version != 1 {
-			t.Errorf("report version=%d want 1", rep.Version)
+		// v0.138：报告 schema 升到 2（新增 status: not-applicable / coverage / dirDigest）。
+		// 仍是"冻结字面值"的写法，只是冻在新契约上——不是把断言放宽成 `!= 0`。
+		if rep.Version != 2 {
+			t.Errorf("report version=%d want 2", rep.Version)
 		}
 		if len(rep.Dependencies) != 1 {
 			t.Fatalf("dependencies=%d want 1", len(rep.Dependencies))

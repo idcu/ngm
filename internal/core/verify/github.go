@@ -36,6 +36,10 @@ func RenderGitHub(rep *Report) string {
 			if c.Status == StatusOK && !c.Operational {
 				continue
 			}
+			// 与 SARIF 同口径：not-applicable 不是失败，不该变成 PR 上的红叉（v0.137）。
+			if c.Status == StatusNotApplicable {
+				continue
+			}
 			emitted = true
 			writeAnnotation(&b, rep, d, c)
 		}

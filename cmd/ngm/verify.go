@@ -56,7 +56,8 @@ FLAGS:
                  --content and --level=content are aliases; do not give
                  --content together with --level=structure.
   --deep         deprecated alias for --content (kept for existing scripts)
-  --strict       treat expected updates (a branch that advanced) as failures
+  --strict       treat expected updates as failures, and a dependency whose
+                 landing could not be compared as incomplete (exit 4)
   --allow-drift  do not fail on unexpected drift (critical still returns 2)
   --json         write a machine-readable report to stdout (CI should use this)
   --format       render the report for another consumer (stdout), instead of the
@@ -107,7 +108,8 @@ EXIT CODES:
      verify.js failing / timing out under --sandbox, or --require-signed given and
      some dependency is not signed by a key you trust
   3  configuration or lock error (including a permission denial)
-  4  Git or network failure (including --offline with a cold mirror)
+  4  Git or network failure (including --offline with a cold mirror), a dependency
+     whose landing could not be compared, or --strict with such a dependency
   5  --sandbox was requested, some dependency provides verify.js, and Deno is
      missing or too old — ngm does not run such a script outside a sandbox
 	6  internal failure: the conclusion was reached but could not be delivered (writing stdout, encoding JSON, reading stdin), or ngm panicked
@@ -581,7 +583,13 @@ func renderVerifyDep(w io.Writer, d *verify.DepResult) {
 	if d.SubPath != "" {
 		where = "#" + d.SubPath
 	}
-	fmt.Fprintf(w, "%s %s%s@%s (%s) → %s", mark, d.Name, where, d.Ref, d.RefType, git.ShortSHA(d.Commit))
+	// local-dir 没有 commit：此前这一列渲染成空，输出里出现 `→  — match` 这种
+	// 既没有身份也没有意义的空洞（v0.138 修）。它的身份是 dirDigest。
+	ident := git.ShortSHA(d.Commit)
+	if ident == "" && d.DirDigest != "" {
+		ident = shortAnchor(d.DirDigest)
+	}
+	fmt.Fprintf(w, "%s %s%s@%s (%s) → %s", mark, d.Name, where, d.Ref, d.RefType, ident)
 	if d.ResolvedCommit != "" && d.ResolvedCommit != d.Commit {
 		fmt.Fprintf(w, " (now %s)", git.ShortSHA(d.ResolvedCommit))
 	}
@@ -642,6 +650,14 @@ func shortHash(s string) string {
 	return s[:12]
 }
 
+// shortAnchor 把内容锚点（`sha256:<64hex>`）渲染成 7 位短形。
+//
+// 不能直接用 ShortSHA：它截前 7 个字符，而锚点以 "sha256:" 开头，
+// 渲染出来是 `sha256:`——一个看起来像哈希却不是哈希的空壳（v0.138）。
+func shortAnchor(s string) string {
+	return git.ShortSHA(strings.TrimPrefix(s, "sha256:"))
+}
+
 // verifySummaryLine 生成末行汇总。
 //
 // code 是**合成后**的退出码（常规判定 + 签名/沙箱附加层），不是
@@ -673,7 +689,16 @@ func verifySummaryLine(rep verify.Report, offline bool, code int) string {
 		out += "\nnote: --offline — refs were compared against the local mirror snapshot (stale)"
 	}
 	if rep.Deep {
-		out += "\nnote: content-level — every vendor file was hashed and compared with the content store"
+		// v0.138：这句话此前只看 `rep.Deep`，于是 local-dir 依赖**一个文件都没比**
+		// 也照样打印 "every vendor file was hashed"。断言必须从覆盖率数出来。
+		c := rep.Coverage
+		if c.NotCompared == 0 {
+			out += "\nnote: content-level — every vendor file was hashed and compared with " +
+				"its locked anchor (content store, or the source dirDigest for local-dir)"
+		} else {
+			out += fmt.Sprintf("\nnote: content-level — landing was compared for %d of %d dependency(ies); "+
+				"not compared: %s", c.Compared, c.Deps, coverageNames(c.NotComparedNames))
+		}
 	}
 	if !rep.Deep {
 		// v0.66：把浅校验的边界**说出来**（评估报告 P2#17）。
@@ -685,8 +710,27 @@ func verifySummaryLine(rep verify.Report, offline bool, code int) string {
 		// 这条 note 不改判定、不改退出码，只把"证明到了哪一层"讲清楚。
 		out += "\nnote: structure-only (no byte hashes): same-length byte edits are " +
 			"detectable only with `ngm verify --content` (alias: --deep)"
+		if c := rep.Coverage; c.NotCompared > 0 {
+			out += fmt.Sprintf("\nnote: landing was compared for %d of %d dependency(ies); "+
+				"not compared: %s", c.Compared, c.Deps, coverageNames(c.NotComparedNames))
+		}
 	}
 	return out
+}
+
+// coverageNames 把"没比对的依赖名"渲染成一行，超过 3 个就截断并报总数。
+//
+// 截断而不是全量列出：这一行是 note，不是清单；完整名单在 --json 的
+// coverage.notComparedNames 里（CI 才需要它）。
+func coverageNames(names []string) string {
+	const max = 3
+	if len(names) == 0 {
+		return "none"
+	}
+	if len(names) <= max {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:max], ", ") + fmt.Sprintf(", +%d more (see --json coverage)", len(names)-max)
 }
 
 // filterLock 把 lock 过滤为只含指定依赖的子集。
