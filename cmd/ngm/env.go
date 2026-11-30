@@ -564,6 +564,20 @@ func cleanupStaleVendor(env *projectEnv, pf *config.ProjectFile, previous *lock.
 			current[rel] = true
 		}
 	}
+	// v0.138：local-dir 依赖没有仓库镜像路径，落地循环里直接 `continue`，
+	// 因此**永远不会进入 items**——上面那个"当前应保留"集合里就永远没有
+	// `local/<name>`。结果是旧 lock 只要出现过它，第二次 install/update 就会把
+	// 刚装好的目录当 stale 删掉，而命令仍报成功（"装完即删"，审计实测）。
+	// 保留集合必须同时看当前清单声明的本地来源。
+	//
+	// v0.139 硬化：清单读不到时**不能**退化成"只保留 items"——那等于把每个
+	// local-dir 都判成 stale。读不到就不删（宁可留一个孤儿目录，也不删用户内容）。
+	if pf == nil {
+		return nil
+	}
+	for _, rel := range localVendorRels(pf) {
+		current[rel] = true
+	}
 	for i := range previous.Dependencies {
 		d := &previous.Dependencies[i]
 		rel := vendor.VendorPathFor(d.VendorPath, d.SubPath)
@@ -572,6 +586,17 @@ func cleanupStaleVendor(env *projectEnv, pf *config.ProjectFile, previous *lock.
 		}
 		abs, ok := safeVendorChild(root, rel)
 		if !ok {
+			// `linkMode: symlink` 的落点是一条指向源目录的链接：safeVendorChild 会
+			// 把它解析到根外并拒绝（防止顺着链接删内容——这条必须保留）。但删除
+			// **链接本身**并不逃出根，因此这里改用词法判据重试，且只在 Lstat 确认
+			// 它是链接时才接受；普通目录仍走上面那条"解析后必须在根内"的严格判据。
+			if link, lok := safeVendorChildLexical(root, rel); lok {
+				if info, lerr := os.Lstat(link); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+					abs, ok = link, true
+				}
+			}
+		}
+		if !ok {
 			// 旧 lock 的 vendorPath 不可信时不要跟着它走；它本来就不该被
 			// 用来定位文件（见 lock.VendorPath 未校验的已知边界）。
 			continue
@@ -579,7 +604,7 @@ func cleanupStaleVendor(env *projectEnv, pf *config.ProjectFile, previous *lock.
 		if _, err := os.Lstat(abs); err != nil {
 			continue // 已经不在磁盘上：幂等
 		}
-		if err := os.RemoveAll(abs); err != nil {
+		if err := removeVendorEntry(abs); err != nil {
 			return errs.Wrap(errs.CodeConfigInvalid,
 				"remove stale vendor path "+abs,
 				"close any process holding files under ngm.vendor/", err)
@@ -588,12 +613,90 @@ func cleanupStaleVendor(env *projectEnv, pf *config.ProjectFile, previous *lock.
 	return nil
 }
 
+// localVendorRels 返回当前清单声明的本地目录来源在 vendor 里的相对路径。
+//
+// 存在的理由是"单一事实源"：清理保留集合（cleanupStaleVendor）与落点冲突检查
+// （caseOnlyVendorCollision）必须用同一份推导。此前只有清理那一处硬编码了
+// `local/<name>`，冲突检查只看 git 依赖，于是 Windows 上 `local:Mod` 与
+// `local:mod` 会落到同一个目录、互相覆盖，而 install 报"装好 2 个"（实测）。
+func localVendorRels(pf *config.ProjectFile) []string {
+	if pf == nil {
+		return nil
+	}
+	out := make([]string, 0, len(pf.Dependencies))
+	for i := range pf.Dependencies {
+		dep := &pf.Dependencies[i]
+		if !strings.EqualFold(string(dep.RefType), string(resolve.RefTypeLocalDir)) {
+			continue
+		}
+		name, err := localfs.RelName(dep.Name)
+		if err != nil {
+			continue // 名字非法就落不了地，也就没有目录要保留
+		}
+		out = append(out, filepath.ToSlash(filepath.Join("local", name)))
+	}
+	return out
+}
+
+// removeVendorEntry 删除一条 vendor 条目，**不跟随符号链接**。
+//
+// `linkMode: symlink` 下 vendor 条目本身就是指向源目录的链接：走 RemoveAll
+// 的通用路径意味着把"删掉这一条"的希望寄托在 RemoveAll 对 reparse point 的
+// 处理细节上。这里先用 Lstat 分辨，链接一律用 os.Remove（只删链接本身），
+// 普通目录才整棵删——源目录在任何平台上都不会被这条路径碰到。
+func removeVendorEntry(abs string) error {
+	info, err := os.Lstat(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(abs)
+	}
+	return os.RemoveAll(abs)
+}
+
 // safeVendorChild 把 vendor 相对路径解析为 vendor 根下的绝对路径。
 //
 // 它做**词法**边界检查，并对已存在的路径解析符号链接后再做包含判定；
 // 调用方（cleanupStaleVendor）用它删除旧目录，因此绝不接受绝对路径、
 // `..` 段或 Windows 盘符形式，也不接受经符号链接指向根外的条目。
 func safeVendorChild(root, rel string) (string, bool) {
+	abs, ok := safeVendorChildLexical(root, rel)
+	if !ok {
+		return "", false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	// 词法检查挡不住"vendor 里的符号链接指向外部"：落盘后再解一次真实路径，
+	// 用同一个根做包含判定（S1-4 的第二副作用面）。
+	if resolved, rerr := filepath.EvalSymlinks(rootAbs); rerr == nil {
+		rootAbs = resolved
+	}
+	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+		abs = resolved
+	}
+	back, err := filepath.Rel(rootAbs, abs)
+	if err != nil || back == "." || back == ".." ||
+		strings.HasPrefix(back, ".."+string(filepath.Separator)) ||
+		filepath.IsAbs(back) {
+		return "", false
+	}
+	return abs, true
+}
+
+// safeVendorChildLexical 只做词法边界检查（不解析符号链接）。
+//
+// 单独拆出来的理由：`linkMode: symlink` 的落点**就是**一条指向源目录的链接，
+// 一旦被 EvalSymlinks 解析到根外，safeVendorChild 会拒绝——那本身是对的
+// （不能顺着链接去删东西），但连带把"回收这条链接"也一起禁掉了，结果这类
+// 依赖永远删不掉（v0.139 实测）。删除链接本身不逃出根，因此清理路径改用
+// 词法判据 + Lstat 的分支处理（见 cleanupStaleVendor）。
+func safeVendorChildLexical(root, rel string) (string, bool) {
 	rel = strings.TrimSpace(rel)
 	if rel == "" {
 		return "", false
@@ -610,15 +713,7 @@ func safeVendorChild(root, rel string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	// 词法检查挡不住"vendor 里的符号链接指向外部"：落盘后再解一次真实路径，
-	// 用同一个根做包含判定（S1-4 的第二副作用面）。
-	if resolved, rerr := filepath.EvalSymlinks(rootAbs); rerr == nil {
-		rootAbs = resolved
-	}
 	abs := filepath.Join(rootAbs, filepath.FromSlash(rel))
-	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
-		abs = resolved
-	}
 	back, err := filepath.Rel(rootAbs, abs)
 	if err != nil || back == "." || back == ".." ||
 		strings.HasPrefix(back, ".."+string(filepath.Separator)) ||

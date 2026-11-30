@@ -178,18 +178,8 @@ func materializeVendor(
 	// 先于任何磁盘写入检查大小写折叠后的 vendor 路径冲突：在大小写敏感
 	// 文件系统上它们是两个目录，在 Windows/macOS 上却是同一个——后者会在
 	// 第二次 Materialize 时把前一个依赖的内容覆盖掉，而 install 仍报成功。
-	if a, b, collides := caseOnlyVendorCollision(items); collides {
-		root := env.VendorRoot(pf)
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return errs.Wrap(errs.CodeConfigInvalid, "create vendor root "+root,
-				"check directory permissions", err)
-		}
-		if vendor.IsCaseInsensitiveDir(root) {
-			return errs.New(errs.CodeConfigInvalid,
-				"two dependencies map to the same vendor path on a case-insensitive filesystem: "+
-					a+" and "+b,
-				"declare the repository with one casing; this filesystem cannot hold both directories")
-		}
+	if err := ensureNoCaseOnlyCollision(env, pf, items); err != nil {
+		return err
 	}
 	// 先清理上一次 lock 中、本次已不再需要的 vendor 目录。必须在落地之前：
 	// 旧根依赖被移除、但同仓库的模块子路径仍保留时，删掉旧根再落地模块，
@@ -247,18 +237,46 @@ func materializeVendor(
 	return nil
 }
 
+// ensureNoCaseOnlyCollision 在**目标文件系统**上确认没有"仅大小写不同"的落点。
+//
+// 两个调用点都要：materializeVendor 里带全量 items（能发现 git↔本地冲突），
+// installFresh 开头带 nil（必须在 local-dir 逐条落地**之前**就拒绝，否则先落地
+// 的那条已经被后一条覆盖，再报错也晚了——v0.139 实测）。
+func ensureNoCaseOnlyCollision(env *projectEnv, pf *config.ProjectFile, items []digestNode) error {
+	a, b, collides := caseOnlyVendorCollision(items, localVendorRels(pf))
+	if !collides {
+		return nil
+	}
+	root := env.VendorRoot(pf)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return errs.Wrap(errs.CodeConfigInvalid, "create vendor root "+root,
+			"check directory permissions", err)
+	}
+	if !vendor.IsCaseInsensitiveDir(root) {
+		// 大小写敏感的文件系统能装下两个真实目录：不按 GOOS 猜，按目标卷判。
+		return nil
+	}
+	return errs.New(errs.CodeConfigInvalid,
+		"two dependencies map to the same vendor path on a case-insensitive filesystem: "+
+			a+" and "+b,
+		"declare the repository with one casing; this filesystem cannot hold both directories")
+}
+
 // caseOnlyVendorCollision 找出第一对"仅大小写不同"的 vendor 路径。
 //
 // 纯检测、不碰磁盘：是否真的会冲突由 `vendor.IsCaseInsensitiveDir` 在
 // **目标文件系统**上判定（与 ensureNoCaseCollisions 同一条纪律——不按 GOOS 猜，
 // Linux 也能挂 case-insensitive 卷）。这样大小写敏感的文件系统仍然允许两个
 // 真实目录共存，而不是被一条推测性的规则误拒。
-func caseOnlyVendorCollision(items []digestNode) (a, b string, ok bool) {
-	seen := make(map[string]string, len(items))
-	for _, dn := range items {
-		rel := vendor.VendorPathFor(dn.Repo.MirrorRelPath(), dn.SubPath)
+//
+// localRels 是本地目录来源的落点（`local/<name>`）：它们不经过 git 的
+// digestNode，因此必须显式并入。否则 `local:Mod` 与 `local:mod` 会落到同一个
+// 目录、后装者覆盖先装者，而 install 仍报"装好 2 个"（v0.139 实测）。
+func caseOnlyVendorCollision(items []digestNode, localRels []string) (a, b string, ok bool) {
+	seen := make(map[string]string, len(items)+len(localRels))
+	record := func(rel string) (string, string, bool) {
 		if rel == "" {
-			continue
+			return "", "", false
 		}
 		key := strings.ToLower(rel)
 		if prev, dup := seen[key]; dup && prev != rel {
@@ -266,6 +284,17 @@ func caseOnlyVendorCollision(items []digestNode) (a, b string, ok bool) {
 		}
 		if _, dup := seen[key]; !dup {
 			seen[key] = rel
+		}
+		return "", "", false
+	}
+	for _, dn := range items {
+		if a, b, hit := record(vendor.VendorPathFor(dn.Repo.MirrorRelPath(), dn.SubPath)); hit {
+			return a, b, true
+		}
+	}
+	for _, rel := range localRels {
+		if a, b, hit := record(rel); hit {
+			return a, b, true
 		}
 	}
 	return "", "", false
@@ -388,6 +417,12 @@ func installFresh(ctx context.Context, env *projectEnv, pf *config.ProjectFile, 
 	if err != nil {
 		return runErr(ctx, errOut, stderr, err)
 	}
+	// 落点预检必须早于**任何**落地：下面的循环会逐条 materialize local-dir，
+	// 若等到 materializeVendor 才发现大小写冲突，先落地的那条已经被后一条
+	// 覆盖掉了（v0.139 实测：`local:Mod` 与 `local:mod` 互相覆盖仍报成功）。
+	if err := ensureNoCaseOnlyCollision(env, pf, nil); err != nil {
+		return runErr(ctx, errOut, stderr, err)
+	}
 	// 晾晒期只能在解析**之后**判定：时间源是 commit 的 committer date
 	if err := checkReleaseAges(ctx, env, g, pol); err != nil {
 		return runErr(ctx, errOut, stderr, err)
@@ -417,7 +452,9 @@ func installFresh(ctx context.Context, env *projectEnv, pf *config.ProjectFile, 
 			}
 			rel := filepath.Join("local", name)
 			dst := filepath.Join(env.VendorRoot(pf), rel)
-			if err := os.RemoveAll(dst); err != nil {
+			// 不跟随符号链接：linkMode=symlink 时 dst 本身是指向源目录的链接，
+			// 走 RemoveAll 的通用路径等于把"删链接"寄托在 reparse point 的细节上。
+			if err := removeVendorEntry(dst); err != nil {
 				return runErr(ctx, errOut, stderr, err)
 			}
 			if err := localfs.Materialize(n.LocalRoot, dst, linkModeOf(pf)); err != nil {
@@ -597,7 +634,7 @@ func installFromLock(ctx context.Context, env *projectEnv, pf *config.ProjectFil
 			}
 			rel := filepath.Join("local", name)
 			dst := filepath.Join(env.VendorRoot(pf), rel)
-			if err := os.RemoveAll(dst); err != nil {
+			if err := removeVendorEntry(dst); err != nil {
 				return runErr(ctx, errOut, stderr, err)
 			}
 			if err := localfs.Materialize(abs, dst, linkModeOf(pf)); err != nil {
