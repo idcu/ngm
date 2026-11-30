@@ -42,7 +42,7 @@ const Perm = 0o644
 //  2. Sync 在 Close 之前——把数据推到磁盘，避免"rename 成功但内容没落盘"；
 //  3. rename 是同目录内的原子替换，要么旧文件在、要么新文件在。
 //
-// 失败路径一定会清掉临时文件（defer os.Remove），不会留下 `.ngm-*.tmp` 残骸。
+// 失败路径一定会清掉临时文件，不会留下 `.ngm-*.tmp` 残骸。
 func Write(path string, data []byte) error {
 	return WriteFrom(path, bytes.NewReader(data), Perm)
 }
@@ -71,26 +71,38 @@ func WriteFrom(path string, src io.Reader, perm os.FileMode) error {
 			"check directory permissions", err)
 	}
 	tmpName := tmp.Name()
-	// 成功路径已 rename（此时 Remove 对已不存在的路径无害）；失败路径清理残骸。
-	defer func() { _ = os.Remove(tmpName) }()
+	// 失败路径显式清掉临时文件；成功路径**不**调用 Remove（v0.139）。
+	//
+	// 此前是一个无条件的 `defer os.Remove(tmpName)`：rename 成功后临时名已经
+	// 不存在，这次调用纯属无用——而它恰好是一次 delete 系统调用。Windows 上
+	// 安全软件的 minifilter（本机 `fltmc filters` 有 sysdiag / ClawFlt / ahflt）
+	// 会排队处理这种 delete，实测出现过单次阻塞 8 分钟、把整个测试进程拖到超时。
+	// 少一次无用调用，就少一个可能被挂起的点；清理语义不变，只是把责任放在
+	// 真正出错的那些分支上。
+	cleanup := func() { _ = os.Remove(tmpName) }
 
 	if _, err := io.Copy(tmp, src); err != nil {
 		tmp.Close()
+		cleanup()
 		return errs.Wrap(errs.CodeConfigInvalid, "write temp file", "", err)
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		tmp.Close()
+		cleanup()
 		return errs.Wrap(errs.CodeConfigInvalid, "set temp file permissions",
 			"check permissions on the target directory", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
+		cleanup()
 		return errs.Wrap(errs.CodeConfigInvalid, "sync temp file", "", err)
 	}
 	if err := tmp.Close(); err != nil {
+		cleanup()
 		return errs.Wrap(errs.CodeConfigInvalid, "close temp file", "", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
 		return errs.Wrap(errs.CodeConfigInvalid, "replace "+path,
 			"close any editor holding the file", err)
 	}
