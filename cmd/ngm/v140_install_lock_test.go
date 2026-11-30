@@ -19,11 +19,15 @@ import (
 
 // lockTestHome 把用户态目录隔离到临时 home：锁住在 `<home>/locks` 下，
 // 不隔离就会在真实 ~/.ngm 里建目录、甚至和本机正在跑的 ngm 互相挡。
+//
+// **只改 NGM_HOME，不动 HOME**：一旦 HOME 被指到 t.TempDir()，测试里跑
+// `go build`（BuildHelperBinary）会把模块缓存下载进那个临时目录，
+// Linux/macOS 上 `go/pkg/mod` 是只读的（0555），`t.TempDir` 的清理会
+// `unlinkat … permission denied` 而把测试判红（CI run 46459218430 实测）。
 func lockTestHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("NGM_HOME", home)
-	t.Setenv("HOME", home)
 	return home
 }
 
