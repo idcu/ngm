@@ -8,9 +8,52 @@
 
 ## [Unreleased]
 
+## [0.103.1] - 2026-12-01
+
+本版收口 `local-dir` 来源的落地完整性：装好的目录不再被下一次 install 自己回收，`verify` 开始真正
+核对 vendor 副本；同时给 `install` / `update` 加上项目级互斥，并发跑同一工程不再互相删目录。
+
+### Added
+
+- `ngm install` / `ngm update` 对**同一工程**取项目级互斥锁（锁在 `$NGM_HOME/locks`，不进项目树）：
+  第二个进程改为等待而不是并行改同一棵 `ngm.vendor`，等待超时 exit 4。持锁进程拉起的任何子进程
+  再对同一工程 install/update 会立刻 exit 4 并说明"父进程已持有该工程的 install 锁"，不再空等满
+  5 分钟；不同工程互不影响。`verify` / `tree` / `doctor` 等只读命令不取锁。
+- `ngm verify` 对 `local-dir` 来源增加**落地检查**：结构级比对 vendor 副本与 lock 的路径集合、链接
+  目标与长度，`--content` 追加逐文件哈希并"从落地字节重放 dirDigest"；`linkMode=symlink` 解析链接
+  目标，悬空记 operational、改指记 critical。`--strict` 下存在未覆盖依赖时 exit 4。
+- `ngm verify --json` 报告升到 `version: 2`：新增 `status: not-applicable` 与
+  `coverage{deps,compared,notCompared,notComparedNames}`；末行的覆盖率说明由实际比对结果生成，
+  不再由 `--content` 开关推断；SARIF 与 GitHub 注解跳过 not-applicable。
+- `ngm init --with-package-json`：显式要求时补一份最小 `package.json`（name 取项目名末段、version
+  0.1.0、private、node 运行时下 `type: module`，build/verify 两条脚本委托 ngm）。默认产物不变；
+  文件已存在时只打印 kept，绝不覆盖。
+- 首次拉取的 SSH 失败提示更具体：host key 失败时给出可复制的
+  `ssh-keyscan -t ed25519 <host> >> ~/.ssh/known_hosts` 与 https 出路（`~/.ngm/config.json` 的
+  `git.defaultProtocol`），并在走内置默认 ssh 时说明原因。
+- 退出码 3 / 5 的提示补上内置默认与覆盖方式：`esbuild` 是 bundle/transform 的内置默认（可
+  `--engine` 或 `engines.<kind>` 覆盖），PATH 上有 `tsc` 时 `--engine=typescript` 可直接用。码值未变。
+
+### Fixed
+
+- **`local-dir` 装完即删**：第二次 `install` / `update` 会把刚落地且从未改动的目录当成 stale 回收，
+  vendor 里只剩空壳而退出码仍为 0。保留集合现在包含清单声明的本地来源。
+- `local-dir` 配合 `linkMode=symlink` 的条目永远回收不掉（落点解析到根外被拒），删除时还可能顺着
+  链接删到源目录；现在链接只删链接本身。
+- `local-dir` 的大小写落点冲突（`local:Mod` 与 `local:mod`）改为在任何落地之前判 `ConfigInvalid(3)`；
+  此前先落地的那条已被覆盖，verify 仍报 ✓。
+- 清单里给 `local-dir` 声明 `path` 时就地拒绝为 `ConfigInvalid(3)` 并指路 `sourcePath`；此前一路
+  走到 git 分支报 `GitFetch(4)`「not a git repository」，退出码还表示"可重试"。
+- `local-dir` 此前只校验源目录摘要、不核对 vendor 副本：删掉整棵树或等长篡改都曾返回 0，人读输出
+  仍打印"每个文件都已哈希比对"。现由上面的落地检查覆盖；lock 缺 `dirDigest` 由 critical(2) 改判
+  not-applicable（只降级这一种输入，锚点在时的一切比对未动）。
+
 ### Changed（内部）
 
 - 项目级互斥锁改由公共模块 `gitee.com/idcu-go/lock` v0.1.0 提供，`internal/core/proclock` 已删除（core 包数 11 → 10）。锁文件格式、心跳与陈旧接管判据、等待/超时语义、`NGM_INSTALL_LOCK_PROJECT` 标记行为全部不变；等价性由 9 条安装锁验收用例覆盖（并发同工程、等待、陈旧接管、超时、嵌套立即失败、标记传递到子进程、他工程不阻塞、无标记退化、释放还原环境）。
+- `internal/core/atomicfile.WriteFrom` 的成功路径不再发起一次无用的 `os.Remove`（rename 成功后临时名已不存在），清理语义不变。
+- 新增两条门禁：README 的顶层命令数必须与 `root.go` 分发表条数一致；大小写冲突测试改为按目标卷分支断言（大小写敏感卷放行是既定行为，此前该测试在 Linux 上红）。
+- 并发 install 与项目锁的口径收敛到 `docs/architecture/locking.md` 单一出处，`~/.ngm` 子目录列举补 `locks/`。
 
 ## [0.103.0] - 2026-11-24
 
