@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### Changed（内部）
+
+- 补回三份 v0.82 的在包原子写回归判据（`internal/{config,core/lock,mappings}/v082_atomicfile_test.go`）：每个包都要证明自己的 `writeFileAtomic` 仍转调 `internal/core/atomicfile`、写出的共享文件是 0644、且不留 `.ngm-*.tmp` 残骸。三处"POSIX 权限位在 Windows 上无意义"的边界已登记进 skip 账本（本次 +3 处）。
+- `.gitignore` 新增 `/backup/`：改动期的 `.bak` 回滚暂存属于本机施工痕迹，正式修改一律以入库提交为准、回滚走 `git revert`。
+
 ## [0.104.0] - 2026-12-01
 
 本版收口 `local-dir` 来源的落地完整性：装好的目录不再被下一次 install 自己回收，`verify` 开始真正

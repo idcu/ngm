@@ -36,6 +36,10 @@ var skipSitePattern = regexp.MustCompile(`t\.Skipf?\(`)
 //
 // 2026-11-11 的 `run:` 身份判定修复（replay 到 v0.102.0-dev.3 后）新增 3 处**平台边界** skip
 // （symlink 不可用 ×1、Windows-only ×2），已在审计文档登记，账本回到 60 处 / 41 个文件。
+//
+// 2026-12-01：补回三份 v0.82 的在包原子写判据（config / core/lock / mappings 各 1 处
+// 「POSIX 权限位在 Windows 上无意义」的边界）。本次新增 3 处，账本合计 67 处 / 48 个文件
+// （上面几段的 56 / 57 / 60 是各次审计当时的读数，其间另有条目陆续登记）。
 var skipLedger = map[string]int{
 	"cmd/ngm/acceptance_m3_test.go":                2,
 	"cmd/ngm/atomic_write_guard_test.go":           1,
@@ -67,11 +71,13 @@ var skipLedger = map[string]int{
 	"cmd/ngm/v232_w4_test.go":                         1,
 	"cmd/ngm/verify_signatures_test.go":               1,
 	"internal/adopt/adopt_test.go":                    1,
+	"internal/config/v082_atomicfile_test.go":         1,
 	"internal/core/atomicfile/atomicfile_test.go":     1,
 	"internal/core/git/ancestry_test.go":              1,
 	"internal/core/git/auth_test.go":                  2,
 	"internal/core/git/signature_test.go":             2,
 	"internal/core/lock/v066_write_test.go":           1,
+	"internal/core/lock/v082_atomicfile_test.go":      1,
 	"internal/core/localfs/manifest_test.go":          1,
 	"internal/core/vendor/content_legacy_test.go":     2,
 	"internal/core/vendor/integrity_test.go":          2,
@@ -79,6 +85,7 @@ var skipLedger = map[string]int{
 	"internal/core/vendor/store_incomplete_test.go":   1,
 	"internal/core/vendor/store_scale_test.go":        1,
 	"internal/core/vendor/v105_test.go":               1,
+	"internal/mappings/v082_atomicfile_test.go":       1,
 	"internal/security/run_target_test.go":            1,
 	"internal/security/v209_defense_in_depth_test.go": 1,
 	"internal/security/sandbox_test.go":               2,
