@@ -6,12 +6,22 @@
 
 只记录**用户可观察的行为**；逐版工程细节见 `docs/development/` 的计划与复盘。
 
+写法（2026-12 起）：**合并即写 `## [Unreleased]`，发版只做归类**。
+改到用户可观察行为的提交，在**同一个提交里**往下写一条；发版时只把这段改成
+`## [X.Y.Z] - YYYY-MM-DD`、按语义化版本定 patch/minor（新增能力升 minor）、打附注
+tag 推送——**不再回溯 `git log` 补条目**。隔几天再回忆"当时对外可观察到什么"，
+写出来的是印象，不是判据。
+
 ## [Unreleased]
 
 ### Changed（内部）
 
+- 门禁脚本的 bash 定位收敛到一处（`scripts/lib/find-bash.ps1` + Go 侧 `cmd/ngm/bash_locate_test.go`）：先按 `git.exe` 反推 Git for Windows 的 bash，再退到常见安装点，**拒绝 WSL 的 `System32\bash.exe`**。此前 PATH 上的 `bash` 在装了 WSL 的机器上就是那一个，它看不见 Windows 盘符路径（`/bin/bash: … No such file`，exit 127），25 条"跑脚本"的判据因此在 Windows 上整片变红、红的理由却与代码无关；单条用例还要为 WSL 启动多付十几秒（实测 7s → 94s，整包跑不完默认 10 分钟超时）。现在本机 `go test ./cmd/ngm` 与 CI 跑的是同一种 POSIX bash；找不到时**响亮跳过**并给出 `NGM_BASH=` 的出路，不拿一个必然误判的解释器充数。
+- 11 个 `.ps1` 入口里各自抄的 `Find-Bash` 合并成共享实现 `scripts/lib/find-bash.ps1`（同一套顺序与同一条"拒绝 WSL"纪律）。此前规则一改就得靠人记得改 11 处，正是本仓库反复付过代价的"两份实现会漂移"。
 - 补回三份 v0.82 的在包原子写回归判据（`internal/{config,core/lock,mappings}/v082_atomicfile_test.go`）：每个包都要证明自己的 `writeFileAtomic` 仍转调 `internal/core/atomicfile`、写出的共享文件是 0644、且不留 `.ngm-*.tmp` 残骸。三处"POSIX 权限位在 Windows 上无意义"的边界已登记进 skip 账本（本次 +3 处）。
 - `.gitignore` 新增 `/backup/`：改动期的 `.bak` 回滚暂存属于本机施工痕迹，正式修改一律以入库提交为准、回滚走 `git revert`。
+- 新增入口判据 `TestV105ChangelogKeepsUnreleasedOnTop`：`## [Unreleased]` 必须恒存在、恒在第一个段落（发版节奏见文件头）。
+
 
 ## [0.104.0] - 2026-12-01
 

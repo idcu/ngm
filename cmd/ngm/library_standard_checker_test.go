@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -180,34 +179,7 @@ func asExitError(err error, target **exec.ExitError) bool {
 	return false
 }
 
-// findBash 找 bash：**先 Git for Windows，再退到 PATH**——
-// 与 scripts/check-library-standard.ps1 的查找顺序一致，理由也在那里写着：
-// 装了 WSL 的机器上 PATH 里的 `bash` 是 `C:\Windows\System32\bash.exe`，
-// 它与 Windows 路径不互通（拿 Windows 路径喂它只会得到一段"安装 WSL"的提示，
-// 而退出码是 1——看起来像"库不合规"，其实是跑错了解释器）。
-func findBash(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		for _, c := range []string{
-			filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe"),
-			filepath.Join(os.Getenv("ProgramFiles"), "Git", "usr", "bin", "bash.exe"),
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "Git", "bin", "bash.exe"),
-		} {
-			if c == "" {
-				continue
-			}
-			if _, err := os.Stat(c); err == nil {
-				return c
-			}
-		}
-	}
-	if p, err := exec.LookPath("bash"); err == nil {
-		return p
-	}
-	t.Skip("this net needs `bash` (Git for Windows ships it); " +
-		"without it the checker cannot run — and skipping is loud on purpose")
-	return ""
-}
+// findBash 已移到 bash_locate_test.go：那里写着"为什么必须拒绝 WSL 的 bash"。
 
 // writeConformingFixture 造一个最小但**完全合规**的库（每个必做项都满足）。
 func writeConformingFixture(t *testing.T, dir string) {

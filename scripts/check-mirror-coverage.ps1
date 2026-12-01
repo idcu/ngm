@@ -18,24 +18,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function Find-Bash {
-    # 先找 Git for Windows 的 bash，再退到 PATH 上的 bash：PATH 里可能是 WSL 的
-    # `C:\Windows\System32\bash.exe`，它与 Windows 路径不互通。
-    # 字符串拼接而非 Join-Path：Linux/macOS 上 $env:ProgramFiles 不存在，
-    # Join-Path 会因 $null 抛错（$ErrorActionPreference='Stop'）。
-    $candidates = @(
-        "$env:ProgramFiles\Git\bin\bash.exe",
-        "$env:ProgramFiles\Git\usr\bin\bash.exe",
-        "${env:ProgramFiles(x86)}\Git\bin\bash.exe",
-        "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe"
-    )
-    foreach ($c in $candidates) {
-        if ($c -and (Test-Path -LiteralPath $c)) { return $c }
-    }
-    $cmd = Get-Command bash -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    return $null
-}
+# bash 定位规则只有一处实现：scripts/lib/find-bash.ps1（含「拒绝 WSL bash」这条纪律）。
+. (Join-Path $PSScriptRoot 'lib/find-bash.ps1')
 
 $bash = Find-Bash
 if (-not $bash) {

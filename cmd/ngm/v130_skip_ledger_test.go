@@ -40,6 +40,13 @@ var skipSitePattern = regexp.MustCompile(`t\.Skipf?\(`)
 // 2026-12-01：补回三份 v0.82 的在包原子写判据（config / core/lock / mappings 各 1 处
 // 「POSIX 权限位在 Windows 上无意义」的边界）。本次新增 3 处，账本合计 67 处 / 48 个文件
 // （上面几段的 56 / 57 / 60 是各次审计当时的读数，其间另有条目陆续登记）。
+//
+// 2026-12-01（第二批）：bash 定位收敛到 `cmd/ngm/bash_locate_test.go`。它保留了 1 处
+// **工具边界** skip（机器上没有能看见本机路径的 POSIX bash 时），同时
+// `library_standard_checker_test.go` 的 2 处减为 1 处（原函数整体搬走）。
+// 合计仍是 67 处 / 49 个文件——这不是新增预算，是把同一处预算换了存放位置。
+// 这一处是"宁可不跑也不跑错解释器"：PATH 上的 bash 在装了 WSL 的机器上是
+// `C:\Windows\System32\bash.exe`，它看不见 `D:/…`，跑出来的红与代码无关。
 var skipLedger = map[string]int{
 	"cmd/ngm/acceptance_m3_test.go":                2,
 	"cmd/ngm/atomic_write_guard_test.go":           1,
@@ -48,12 +55,13 @@ var skipLedger = map[string]int{
 	"cmd/ngm/acceptance_m6_test.go":                1,
 	"cmd/ngm/acceptance_m7_test.go":                2,
 	"cmd/ngm/adapter_real_engines_test.go":         2,
+	"cmd/ngm/bash_locate_test.go":                  1,
 	"cmd/ngm/bench_test.go":                        1,
 	"cmd/ngm/engine_floor_test.go":                 3,
 	"cmd/ngm/fixtures_gen_test.go":                 1,
 	"cmd/ngm/fixtures_remote_test.go":              2,
 	"cmd/ngm/integrations_acceptance_test.go":      3,
-	"cmd/ngm/library_standard_checker_test.go":     2,
+	"cmd/ngm/library_standard_checker_test.go":     1,
 	"cmd/ngm/p1_regressions_test.go":               1,
 	"cmd/ngm/real_upstream_test.go":                2,
 	"cmd/ngm/report_sweep_test.go":                 1,
