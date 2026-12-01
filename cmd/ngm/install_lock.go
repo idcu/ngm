@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"gitee.com/idcu-go/lock"
 	"github.com/idcu/ngm/internal/core/errs"
-	"github.com/idcu/ngm/internal/core/proclock"
 	"github.com/idcu/ngm/internal/core/vendor"
 )
 
@@ -21,7 +21,7 @@ import (
 //
 // 是变量而不是常量：同包测试要把它压到毫秒级，否则"等锁超时"这条路径无法在没有
 // 5 分钟等待的情况下被验证——一条永远不会被执行的失败分支等于没有。
-var installLockTimeout = proclock.DefaultTimeout
+var installLockTimeout = lock.DefaultTimeout
 
 // canonicalProjectPath 把项目目录规范化成"同一棵树的同一个名字"。
 //
@@ -65,13 +65,13 @@ func projectLockPath(layout vendor.Layout, projectDir string) string {
 // 值是规范化后的项目绝对路径，因此"不同工程"不受影响。
 const lockHolderEnv = "NGM_INSTALL_LOCK_PROJECT"
 
-// projectLock 是 proclock.Lock 的薄包装：多一件事——释放时把上面那个标记还原。
+// projectLock 是 lock.Lock 的薄包装：多一件事——释放时把上面那个标记还原。
 //
 // 不还原的后果很隐蔽：ngm 进程结束后标记留在用户 shell 里（若在同一进程内多次
 // 调用，或测试里 dispatch 直接被调用），之后所有针对该工程的 install 都会立刻
 // 失败并声称"父进程持锁"。
 type projectLock struct {
-	*proclock.Lock
+	*lock.Lock
 	prev string
 	had  bool
 }
@@ -106,19 +106,19 @@ func acquireProjectLock(env *projectEnv, stderr io.Writer) (*projectLock, error)
 	}
 
 	path := projectLockPath(env.Layout, env.ProjectDir)
-	lk, err := proclock.Acquire(path, proclock.Options{
-		Timeout: installLockTimeout,
-		OnWait: func(h proclock.Holder) {
+	lk, err := lock.Acquire(path,
+		lock.WithTimeout(installLockTimeout),
+		lock.WithOnWait(func(h lock.Holder) {
 			fmt.Fprintf(stderr,
 				"waiting for another ngm install to release this project (pid %d on %s, holding %s)\n",
 				h.PID, h.Host, time.Since(h.StartedAt).Round(time.Second))
-		},
-		OnSteal: func(h proclock.Holder, age time.Duration) {
+		}),
+		lock.WithOnSteal(func(h lock.Holder, age time.Duration) {
 			fmt.Fprintf(stderr,
 				"warning: taking over a stale install lock (pid %d on %s stopped heartbeating %s ago)\n",
 				h.PID, h.Host, age.Round(time.Second))
-		},
-	})
+		}),
+	)
 	if err == nil {
 		// 子进程要能看见"父进程正持锁"，所以标记写进环境而不是锁文件。
 		prev, had := os.LookupEnv(lockHolderEnv)
@@ -129,7 +129,7 @@ func acquireProjectLock(env *projectEnv, stderr io.Writer) (*projectLock, error)
 		return &projectLock{Lock: lk, prev: prev, had: had}, nil
 	}
 
-	var te *proclock.TimeoutError
+	var te *lock.TimeoutError
 	if errors.As(err, &te) {
 		return nil, errs.New(errs.CodeGitFetch,
 			fmt.Sprintf("another ngm install has held this project's lock for %s (pid %d on %s)",

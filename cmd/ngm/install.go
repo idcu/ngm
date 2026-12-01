@@ -101,7 +101,7 @@ func runInstall(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	// 项目级互斥：install 会改 ngm.lock / ngm.mappings.json / ngm.vendor，两个进程
 	// 交错执行时 cleanupStaleVendor 会按自己读到的旧 lock 删掉对方刚落地的目录，
-	// 结局是"两个都报成功、磁盘上是两份安装的混合体"（见 internal/core/proclock）。
+	// 结局是"两个都报成功、磁盘上是两份安装的混合体"（见 gitee.com/idcu-go/lock）。
 	// 锁在**读任何状态之前**取得，否则读到的 lock 可能在落地期间被另一个进程换掉。
 	plock, lerr := acquireProjectLock(env, stderr)
 	if lerr != nil {

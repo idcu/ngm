@@ -1,3 +1,5 @@
+gitee.com/idcu-go/lock v0.1.0 h1:Iq6FjDd4oSXuKPEZwZ3sQvQQWq2JJUt4A9af3n93Obc=
+gitee.com/idcu-go/lock v0.1.0/go.mod h1:6TZk9K9DHf5i5f0s9xZ0iA+/+i1HULqm23iR5VAT468=
 gitee.com/idcu-go/modproof v0.2.0 h1:bJegu3GeFBgMqAn7qodly6UDhsl8K5m8vNQ9OyUXi0o=
 gitee.com/idcu-go/modproof v0.2.0/go.mod h1:TTx8RzKhl9EQyaKWN92Q5ligtt2PXJVp61j0i+J1GLI=
 github.com/tetratelabs/wazero v1.9.0 h1:IcZ56OuxrtaEz8UYNRHBrUa9bYeX9oVY93KspZZBf/I=
