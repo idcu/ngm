@@ -313,6 +313,11 @@ func localDirLanding(d *lock.Dependency, opts Options, sourceFailed bool) (Check
 	if err != nil {
 		return localDirLandingOperational("cannot compare the vendor tree with the source directory: " + err.Error())
 	}
+	// 源目录里的 ngm.json / .git / node_modules 等本来就被 local-dir 排除集跳过：
+	// CopyTree 不复制、BuildDirDigest 不计入。结构比对是直接扫源目录的，必须按
+	// 同一集合过滤，否则 vendor 里"本来就不该有"的 ngm.json 会被判成缺失
+	// （0.104.0 回归：正常的 copy 落地也 exit 2）。
+	vr = filterExcludedLocalDirMismatches(vr)
 
 	var critical []string
 	var proof *ContentProof
@@ -369,6 +374,33 @@ func localDirLanding(d *lock.Dependency, opts Options, sourceFailed bool) (Check
 			"so this comparison is relative to the source"
 	}
 	return CheckResult{Check: CheckLanding, Status: StatusOK, Detail: detail}, proof
+}
+
+// filterExcludedLocalDirMismatches 丢弃"源目录里本来就被 local-dir 排除集跳过"的差异。
+//
+// CopyTree 与 BuildDirDigest 共用同一排除集（.git / node_modules / ngm.vendor /
+// .tmp* / ngm.json）：vendor 副本里本来就没有 ngm.json，dirDigest 也不覆盖它。
+// 落地比对若直接扫源目录而不过滤，就会把一个完全正常的副本判成
+// "ngm.json: present in the content store but missing from vendor"。
+// 真实的新增/缺失文件不受影响——它们是排除集之外的路径。
+func filterExcludedLocalDirMismatches(vr vendor.VerifyResult) vendor.VerifyResult {
+	if len(vr.Details) == 0 {
+		return vr
+	}
+	mismatches := make([]string, 0, len(vr.Mismatches))
+	details := make([]vendor.Mismatch, 0, len(vr.Details))
+	for i, m := range vr.Details {
+		if localfs.IsExcluded(m.Path) {
+			continue
+		}
+		details = append(details, m)
+		if i < len(vr.Mismatches) {
+			mismatches = append(mismatches, vr.Mismatches[i])
+		}
+	}
+	vr.Mismatches = mismatches
+	vr.Details = details
+	return vr
 }
 
 // localDirLandingLink 校验 `linkMode: symlink` 的落地形态。

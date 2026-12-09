@@ -14,6 +14,14 @@ tag 推送——**不再回溯 `git log` 补条目**。隔几天再回忆"当时
 
 ## [Unreleased]
 
+## [0.104.1] - 2026-12-09
+
+本版修复 0.104.0 的 `local-dir` 落地检查回归，并保留同一排除集语义。
+
+### Fixed
+
+- **`local-dir` 落地检查把有意排除的 `ngm.json` 报成缺失**：`CopyTree` 与 `BuildDirDigest` 共用同一排除集（`.git` / `node_modules` / `ngm.vendor` / `.tmp*` / `ngm.json`），vendor 副本里本来就没有 `ngm.json`；新增的落地比对直接扫源目录，却把它当成 `missing-in-vendor`，导致完全正常的 copy 落地 `verify --content` 也 exit 2。现在比对结果按同一排除集过滤（新增 `localfs.IsExcluded`），真实的新增/缺失文件仍照常判 critical。
+
 ### Changed（内部）
 
 - 门禁脚本的 bash 定位收敛到一处（`scripts/lib/find-bash.ps1` + Go 侧 `cmd/ngm/bash_locate_test.go`）：先按 `git.exe` 反推 Git for Windows 的 bash，再退到常见安装点，**拒绝 WSL 的 `System32\bash.exe`**。此前 PATH 上的 `bash` 在装了 WSL 的机器上就是那一个，它看不见 Windows 盘符路径（`/bin/bash: … No such file`，exit 127），25 条"跑脚本"的判据因此在 Windows 上整片变红、红的理由却与代码无关；单条用例还要为 WSL 启动多付十几秒（实测 7s → 94s，整包跑不完默认 10 分钟超时）。现在本机 `go test ./cmd/ngm` 与 CI 跑的是同一种 POSIX bash；找不到时**响亮跳过**并给出 `NGM_BASH=` 的出路，不拿一个必然误判的解释器充数。

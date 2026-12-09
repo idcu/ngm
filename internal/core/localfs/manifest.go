@@ -42,6 +42,15 @@ func excluded(rel string) bool {
 	return false
 }
 
+// IsExcluded 报告 rel 是否属于 local-dir 的内容排除集。
+//
+// 该判据被 BuildDirDigest、CopyTree 与 verify 的落地比对共用：前两者据此不把
+// ngm.json / .git / node_modules 等计入摘要、不复制；落地比对据此不把它们当成差异。
+// 暴露出来的唯一目的就是让 verify 与落地/摘要保持同一套排除语义。
+func IsExcluded(rel string) bool {
+	return excluded(filepath.ToSlash(rel))
+}
+
 // modeOf 把本地文件系统条目映射成 digest 规范里的 Git mode 串。
 //
 // 规则与 git 一致（ADR-052 §2.3）：

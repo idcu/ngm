@@ -88,6 +88,44 @@ func TestLocalDirLandingCleanCopyIsOK(t *testing.T) {
 	}
 }
 
+// TestLocalDirLandingIgnoresExcludedManifest 是 0.104.0 的回归判据：
+// 源目录根部的 ngm.json 在 local-dir 排除集内（不复制、不进 dirDigest），
+// 落地比对不能把它当成 vendor 缺失。
+func TestLocalDirLandingIgnoresExcludedManifest(t *testing.T) {
+	root, d, opts, _ := localDirFixture(t, "copy")
+	src := filepath.Join(root, "kernel")
+	if err := os.WriteFile(filepath.Join(src, "ngm.json"), []byte(`{"schemaVersion":3}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, rep := runLocalVerify(t, d, opts)
+	if got.Checks[1].Status != StatusOK {
+		t.Fatalf("excluded ngm.json must not fail the landing check: %#v", got.Checks[1])
+	}
+	if rep.Summary.ExitCode != 0 {
+		t.Fatalf("shallow verify must exit 0, got %d", rep.Summary.ExitCode)
+	}
+
+	deepOpts := opts
+	deepOpts.Deep = true
+	got, rep = runLocalVerify(t, d, deepOpts)
+	if got.Checks[1].Status != StatusOK || rep.Summary.ExitCode != 0 {
+		t.Fatalf("deep verify must ignore the excluded manifest: %#v", got.Checks[1])
+	}
+
+	// 反控：排除集之外的真实新增文件仍必须被落地比对抓到。
+	if err := os.WriteFile(filepath.Join(src, "real-new.js"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = runLocalVerify(t, d, opts)
+	if got.Checks[1].Status != StatusFail || got.Checks[1].Drift != DriftCritical {
+		t.Fatalf("a real new file must still be critical: %#v", got.Checks[1])
+	}
+	if !strings.Contains(got.Checks[1].Detail, "real-new.js") {
+		t.Fatalf("the detail must name the real new file: %q", got.Checks[1].Detail)
+	}
+}
+
 // TestLocalDirLandingDetectsTamperedCopy 负控①：改坏 vendor 副本（**等长**字节）。
 //
 // 结构级看不见（与文档承诺一致：默认只比路径/大小），内容级必须判 critical。
